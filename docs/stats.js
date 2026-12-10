@@ -475,7 +475,7 @@
       ],
       yAxis: [
         { type: 'value', gridIndex: 0, minInterval: 1, ...axisStyle(t) },
-        { type: 'value', gridIndex: 1, ...axisStyle(t), axisLabel: { color: t.ink2, formatter: v => (v / 1000).toFixed(1) } },
+        { type: 'value', gridIndex: 1, minInterval: 100, ...axisStyle(t), axisLabel: { color: t.ink2, formatter: v => (v / 1000).toFixed(1) } },
       ],
       dataZoom: [
         { type: 'inside', xAxisIndex: [0, 1], start: 0, end: zoomEnd },
