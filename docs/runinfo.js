@@ -17,14 +17,20 @@ window.RunInfo = (() => {
     left: 'App closed',
   };
 
+  // SEQUENCES is a top-level const in sequence-defs.js, so it is a global
+  // binding but not a property of window.
+  function seqDef(id) {
+    return typeof SEQUENCES !== 'undefined' ? SEQUENCES[id] : undefined;
+  }
+
   function seqName(id) {
-    const def = window.SEQUENCES && SEQUENCES[id];
+    const def = seqDef(id);
     return def ? def.label : id;
   }
 
   // Sequences can rename the modes (DOOM calls them other names).
   function modeName(seqId, mode) {
-    const def = window.SEQUENCES && SEQUENCES[seqId];
+    const def = seqDef(seqId);
     return (def && def.modeLabels && def.modeLabels[mode]) || MODE_LABEL[mode] || mode;
   }
 

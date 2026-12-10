@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1a1a1a">
+  <title>Replay · Pi Checker</title>
+  <script>
+    // The game's theme, set before the stylesheet loads (as index.html does).
+    (function() {
+      try {
+        var t = localStorage.getItem('pi-theme');
+        if (t !== 'light' && t !== 'dark') {
+          t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+        }
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) { /* storage unavailable */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css?v=17">
+  <link rel="stylesheet" href="pages.css?v=1">
+  <link rel="stylesheet" href="replay.css?v=1">
+</head>
+<body class="page">
+  <header>
+    <div class="header-titles">
+      <h1>Replay</h1>
+    </div>
+    <nav class="replay-nav">
+      <a class="back-link" href="stats.html">&larr; History</a>
+      <a class="back-link" href="index.html">&pi; Checker</a>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Shown instead of the player when there is no run to play. -->
+    <section class="replay-missing" id="missing" hidden>
+      <p id="missing-text"></p>
+      <p class="replay-missing-detail" id="missing-detail" hidden></p>
+      <p><a href="stats.html" id="missing-link">Choose a run in History</a></p>
+    </section>
+
+    <div id="player" hidden>
+      <section class="run-info" aria-label="Run">
+        <p class="run-what" id="run-what"></p>
+        <p class="run-when" id="run-when"></p>
+      </section>
+
+      <section class="display-area">
+        <div id="pi-display" class="pi-display replay-display">
+          <div class="pi-row">
+            <span class="prefix" id="prefix"></span>
+            <div class="pi-body">
+              <span id="user-digits"></span><span class="cursor" id="cursor">|</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="stats replay-stats" id="stats">
+        <div data-stat="correct"><div class="stat-label">Correct</div><div class="stat-value" id="stat-correct">&mdash;</div></div>
+        <div data-stat="wrong"><div class="stat-label">Wrong</div><div class="stat-value" id="stat-wrong">&mdash;</div></div>
+        <div data-stat="fixed"><div class="stat-label">Fixed</div><div class="stat-value" id="stat-fixed">&mdash;</div></div>
+        <div data-stat="missed"><div class="stat-label">Missed</div><div class="stat-value" id="stat-missed">&mdash;</div></div>
+        <div data-stat="skipped"><div class="stat-label">Skipped</div><div class="stat-value" id="stat-skipped">&mdash;</div></div>
+        <div data-stat="countdown" hidden><div class="stat-label">Time left</div><div class="stat-value" id="stat-countdown">&mdash;</div></div>
+      </section>
+
+      <section class="replay-controls" aria-label="Playback">
+        <div class="replay-transport">
+          <!-- The three states share one grid cell, so the button is always
+               as wide as "Play again" and never shifts the scrubber. -->
+          <button type="button" class="btn primary play-btn" id="play-btn" data-state="play" aria-keyshortcuts="Space" title="Space: play or pause">
+            <span class="play-stack">
+              <span class="for-play"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>Play</span>
+              <span class="for-pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>Pause</span>
+              <span class="for-again"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3a5 5 0 1 1-4.33 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M2.2 1.8l1 4.6 4.4-1.6z"/></svg>Play again</span>
+            </span>
+          </button>
+          <input type="range" id="scrubber" class="scrubber" min="0" max="0" step="1" value="0"
+                 aria-label="Position in the run" aria-keyshortcuts="ArrowLeft ArrowRight Home"
+                 title="&larr;: back 5 s&#10;&rarr;: forward 5 s&#10;Home: go to 0:00">
+          <span class="replay-time num" id="replay-time" aria-live="off"><span id="time-now">0:00</span> / <span id="time-total">0:00</span></span>
+        </div>
+
+        <div class="replay-options">
+          <div class="speed-choice">
+            <span class="speed-label" id="speed-label">Speed</span>
+            <div class="mode-selector" role="radiogroup" aria-labelledby="speed-label" id="speed">
+              <label class="mode-option"><input type="radio" name="speed" value="1" checked><span>1&times;</span></label>
+              <label class="mode-option"><input type="radio" name="speed" value="2"><span>2&times;</span></label>
+              <label class="mode-option"><input type="radio" name="speed" value="5"><span>5&times;</span></label>
+              <label class="mode-option"><input type="radio" name="speed" value="10"><span>10&times;</span></label>
+              <label class="mode-option"><input type="radio" name="speed" value="30"><span>30&times;</span></label>
+              <label class="mode-option"><input type="radio" name="speed" value="100"><span>100&times;</span></label>
+            </div>
+          </div>
+          <label class="practice-switch shorten-switch" title="Pauses over 2 s play as 2 s at 1&times;. The time shown is still the real run time.">
+            <span>Shorten long pauses to 2&nbsp;s</span>
+            <input id="shorten" type="checkbox" role="switch" checked>
+          </label>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="sequences.js?v=14"></script>
+  <script src="radix.js?v=1"></script>
+  <script src="sequence-defs.js?v=5"></script>
+  <script src="runstore.js?v=1"></script>
+  <script src="runinfo.js?v=1"></script>
+  <script src="replay.js?v=1"></script>
+</body>
+</html>

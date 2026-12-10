@@ -1,0 +1,141 @@
+const { test, expect } = require('@playwright/test');
+
+// The Replay page (replay.html): plays a stored run from its timeline.
+
+async function typeDigits(page, digits) {
+  for (const d of digits) await page.keyboard.press(d);
+}
+
+// Plays a short hardcore run in the game (14159, then a wrong 0), restarts,
+// and returns the stored run's id.
+async function playHardcoreRun(page) {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await typeDigits(page, '14159');
+  await page.keyboard.press('0');
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await page.evaluate(() => RunStore.all())).map(r => r.closed)).toEqual([true]);
+  return page.evaluate(async () => (await RunStore.all())[0].id);
+}
+
+test('shows what the run was, and its final digits and counts at the end', async ({ page }) => {
+  const id = await playHardcoreRun(page);
+  await page.goto('/replay.html?id=' + encodeURIComponent(id));
+  const failed = await page.evaluate(() => RunInfo.END_LABEL.failed);
+  await expect(page.locator('#run-what')).toHaveText('π (pi) · Hardcore');
+  await expect(page.locator('#run-when')).toContainText('Ended by: ' + failed);
+  await expect(page.locator('#play-btn')).toHaveAttribute('data-state', 'play');
+  // At 0:00 nothing has been typed yet.
+  await expect(page.locator('#user-digits .digit')).toHaveCount(0);
+  await expect(page.locator('#prefix')).toHaveText('3.');
+
+  const max = await page.locator('#scrubber').getAttribute('max');
+  await page.locator('#scrubber').fill(max);
+  await expect(page.locator('#user-digits .digit')).toHaveCount(6);
+  await expect(page.locator('#user-digits .digit.correct')).toHaveCount(5);
+  await expect(page.locator('#user-digits .digit.wrong')).toHaveCount(1);
+  await expect(page.locator('#user-digits .digit.wrong')).toHaveText('0');
+  await expect(page.locator('#stat-correct')).toHaveText('5');
+  await expect(page.locator('#stat-wrong')).toHaveText('1');
+  // Counts that are 0 for the whole run have no tile.
+  await expect(page.locator('#stat-fixed')).toBeHidden();
+  await expect(page.locator('#stat-missed')).toBeHidden();
+  await expect(page.locator('#stat-skipped')).toBeHidden();
+  await expect(page.locator('#play-btn')).toHaveAttribute('data-state', 'again');
+
+  // Home goes back to the start.
+  await page.locator('#scrubber').press('Home');
+  await expect(page.locator('#user-digits .digit')).toHaveCount(0);
+  await expect(page.locator('#time-now')).toHaveText('0:00');
+});
+
+test('plays to the end at 100×, and Space plays and pauses', async ({ page }) => {
+  const id = await playHardcoreRun(page);
+  await page.goto('/replay.html?id=' + encodeURIComponent(id));
+  await page.locator('label.mode-option:has(input[value="100"])').click();
+  await expect(page.locator('input[name="speed"][value="100"]')).toBeChecked();
+  await page.locator('#play-btn').click();
+  await expect(page.locator('#play-btn')).toHaveAttribute('data-state', 'again');
+  await expect(page.locator('#user-digits .digit')).toHaveCount(6);
+  await expect(page.locator('#time-now')).toHaveText(await page.locator('#time-total').textContent());
+
+  // Play again starts from 0:00 and plays the run (under a second) again.
+  await page.locator('label.mode-option:has(input[value="1"])').click();
+  await page.locator('#play-btn').click();
+  await expect(page.locator('#play-btn')).toHaveAttribute('data-state', /pause|again/);
+  await expect(page.locator('#play-btn')).toHaveAttribute('data-state', 'again');
+
+  // Space plays, and pressed again pauses, before the run can end.
+  await page.locator('#scrubber').press('Home');
+  await expect(page.locator('#play-btn')).toHaveAttribute('data-state', 'play');
+  await page.locator('#scrubber').blur();
+  const states = await page.evaluate(() => {
+    const space = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    const state = () => document.getElementById('play-btn').dataset.state;
+    space();
+    const first = state();
+    space();
+    return [first, state(), PiReplay.now < PiReplay.total];
+  });
+  expect(states).toEqual(['pause', 'play', true]);
+});
+
+test('missed, fixed and skipped digits, groups, and shortened pauses', async ({ page }) => {
+  await page.goto('/replay.html');
+  await page.evaluate(() => RunStore.put({
+    id: 'practice-run', v: 1, engine: 1, client: 'test', startedAt: Date.now(), endedAt: Date.now(), tz: 0,
+    seq: 'pi', seqOffset: 0, mode: 'practice', settings: { 'pi-group-size': '3' }, end: 'restart',
+    timeline: [
+      [0, '+', '1', 'c', 0],
+      [100, '+', '4', 'c', 1],
+      [200, '+', '8', 'w', 2],
+      [300, '-', 2],
+      [400, '+', '1', 'cf', 2],
+      [500, '+', '5', 'p', 3],
+      [20500, '=', 3, 'c', 3],     // a 20 s pause
+      [20600, '+', '2', 'c', 5, '9'], // 9 left out, then found
+      [20700, '+', '6', 'cs', 6],
+      [20800, 'e', 'restart'],
+    ],
+  }));
+  await page.goto('/replay.html?id=practice-run');
+  await expect(page.locator('#run-what')).toHaveText('π (pi) · Practice');
+  for (const tile of ['fixed', 'missed', 'skipped']) await expect(page.locator('#stat-' + tile)).toBeVisible();
+
+  // Just after the 4th digit is typed: 3 checked, 1 waiting.
+  await page.evaluate(() => PiReplay.seek(501));
+  await expect(page.locator('#user-digits .digit.pending')).toHaveText('5');
+  await expect(page.locator('#user-digits .digit.corrected')).toHaveText('1');
+  await expect(page.locator('#stat-correct')).toHaveText('2');
+  await expect(page.locator('#stat-fixed')).toHaveText('1');
+
+  await page.evaluate(() => PiReplay.seek(PiReplay.total));
+  await expect(page.locator('#user-digits .digit.missed-marker')).toHaveText('9');
+  await expect(page.locator('#user-digits .digit.skipped')).toHaveText('6');
+  await expect(page.locator('#stat-correct')).toHaveText('4');
+  await expect(page.locator('#stat-missed')).toHaveText('1');
+  await expect(page.locator('#stat-skipped')).toHaveText('1');
+  // Groups of 3 by display position (the missed digit takes a place). The
+  // last group also holds the cursor and spacers, as in the game.
+  await expect(page.locator('#user-digits .group')).toHaveText(['141', '592', /^6/]);
+
+  // With pauses shortened (the default), the 20 s pause plays as 2 s: at
+  // 100× the whole run plays in about 0.03 s instead of 0.2 s.
+  await page.locator('#scrubber').press('Home');
+  await page.locator('label.mode-option:has(input[value="100"])').click();
+  await page.locator('#play-btn').click();
+  await expect(page.locator('#play-btn')).toHaveAttribute('data-state', 'again', { timeout: 1000 });
+  await expect(page.locator('#time-now')).toHaveText('0:21');
+});
+
+test('a missing or unknown run id shows a message and a way back', async ({ page }) => {
+  await page.goto('/replay.html?id=no-such-run');
+  await expect(page.locator('#missing')).toBeVisible();
+  await expect(page.locator('#missing-text')).toContainText('Run not found');
+  await expect(page.locator('#missing-link')).toHaveAttribute('href', 'stats.html');
+  await expect(page.locator('#player')).toBeHidden();
+
+  await page.goto('/replay.html');
+  await expect(page.locator('#missing-text')).toHaveText('No run chosen.');
+  await expect(page.getByRole('link', { name: '← History' })).toHaveAttribute('href', 'stats.html');
+});
