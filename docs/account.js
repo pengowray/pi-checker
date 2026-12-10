@@ -26,24 +26,52 @@
     return /[.!?]$/.test(text) ? text : text + '.';
   }
 
-  // The limit named in a 413 that stopped the last sync's uploads.
-  const FULL = {
-    runs: 'your account has reached its limit on the number of runs',
-    bytes: 'your account has reached its storage limit',
-  };
+  // 209715200 as "200 MB", as the server writes its limits (1 MB = 1024 KB).
+  function sizeText(bytes) {
+    const KB = 1024, MB = 1024 * KB;
+    if (bytes >= MB && bytes % MB === 0) return `${RunInfo.num(bytes / MB)} MB`;
+    if (bytes >= KB && bytes % KB === 0) return `${RunInfo.num(bytes / KB)} KB`;
+    return `${RunInfo.num(bytes)} bytes`;
+  }
 
+  // The limit in a 413 that stopped the last sync's uploads ({limit, max}).
+  function fullText(full) {
+    if (full.limit === 'runs') {
+      return full.max != null ? `its limit of ${RunInfo.num(full.max)} runs` : 'its limit on the number of runs';
+    }
+    return full.max != null ? `its storage limit of ${sizeText(full.max)}` : 'its storage limit';
+  }
+
+  // The sync status: what is not backed up and why, then the last sync or
+  // its error.
   function syncLine() {
     const s = PiSync.status;
-    if (s.error) return `${runCount(s.unsent)} not backed up yet. ${sentence(s.error)}`;
-    if (!s.lastSyncAt) return 'Checking the server…';
-    const when = new Date(s.lastSyncAt);
-    const today = when.toDateString() === new Date().toDateString();
-    const at = new Intl.DateTimeFormat(undefined, today
-      ? { hour: '2-digit', minute: '2-digit' }
-      : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(when);
-    if (s.full && s.unsent) return `${runCount(s.unsent)} not backed up: ${FULL[s.full]}. Last sync ${at}.`;
-    if (s.unsent) return `${runCount(s.unsent)} not backed up yet. Last sync ${at}.`;
-    return `All runs backed up. Last sync ${at}.`;
+    if (!s.error && !s.lastSyncAt) return 'Checking the server…';
+    const parts = [];
+    if (s.error) parts.push(`Couldn't sync: ${sentence(s.error)}`);
+    if (s.full && s.unsent) {
+      parts.push(`${runCount(s.unsent)} not backed up: your account has reached ${fullText(s.full)}. ` +
+        `${s.unsent === 1 ? 'It stays' : 'They stay'} on this device.`);
+    } else if (s.unsent) {
+      parts.push(`${runCount(s.unsent)} not backed up yet.`);
+    } else if (!s.error && !s.refused.length) {
+      parts.push('All runs backed up.');
+    }
+    if (!s.error) {
+      const when = new Date(s.lastSyncAt);
+      const today = when.toDateString() === new Date().toDateString();
+      const at = new Intl.DateTimeFormat(undefined, today
+        ? { hour: '2-digit', minute: '2-digit' }
+        : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(when);
+      parts.push(`Last sync ${at}.`);
+    }
+    return parts.join(' ');
+  }
+
+  // Runs the server won't take, one line per reason (the server's message).
+  function refusedLines() {
+    return PiSync.status.refused.map(({ reason, count }) =>
+      `${runCount(count)} can't be backed up. ${sentence(reason)}`);
   }
 
   async function act(what, fn) {
@@ -83,7 +111,8 @@
       parts.push(btn);
     } else {
       parts.push(el('p', { className: 'account-line' }, 'Signed in as ', el('strong', { textContent: user.email })));
-      parts.push(el('p', { className: 'section-note', textContent: syncLine() }));
+      parts.push(el('p', { className: 'section-note sync-status', textContent: syncLine() }));
+      for (const line of refusedLines()) parts.push(el('p', { className: 'section-note sync-refused', textContent: line }));
       const row = el('div', { className: 'account-actions' });
       // Sync now is off while a sync is under way, whatever started it. The
       // other actions stay on: signing out or deleting the account stops the

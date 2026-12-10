@@ -23,6 +23,7 @@ window.RunInfo = (() => {
   const NO_END = 'In progress';
 
   function endText(run) {
+    if (run.end === 'failed' && isBytes(run.seq)) return 'Wrong value';
     return run.end ? (END_LABEL[run.end] || String(run.end)) : NO_END;
   }
 
@@ -30,6 +31,19 @@ window.RunInfo = (() => {
   // binding but not a property of window.
   function seqDef(id) {
     return typeof SEQUENCES !== 'undefined' ? SEQUENCES[id] : undefined;
+  }
+
+  // Sequences scored per value (DOOM's bytes) rather than per digit.
+  function isBytes(seqId) {
+    const def = seqDef(seqId);
+    return !!(def && def.bytes);
+  }
+
+  // What one position of the sequence is called: "digit", or "value" where
+  // the run is scored per value. Plural with n other than 1.
+  function unit(seqId, n = 1) {
+    const one = isBytes(seqId) ? 'value' : 'digit';
+    return n === 1 ? one : one + 's';
   }
 
   function seqName(id) {
@@ -49,9 +63,10 @@ window.RunInfo = (() => {
     return Array.isArray(run.modes) && run.modes.length ? run.modes : [run.mode];
   }
 
-  // "Hardcore", or "Hardcore, then Practice".
+  // "Hardcore", or "Hardcore → Practice". An arrow rather than ", then":
+  // DOOM's mode names have commas in them ("Hey, not too rough").
   function modesText(seqId, modes) {
-    return modes.map(m => modeName(seqId, m)).join(', then ');
+    return modes.map(m => modeName(seqId, m)).join(' → ');
   }
 
   // 0:42, 12:05, 1:02:09
@@ -85,8 +100,8 @@ window.RunInfo = (() => {
   function dateText(run) { return dateFmt.format(localDate(run)); }
   function timeText(run) { return timeFmt.format(localDate(run)); }
 
-  // Correct digits per minute in a run's summary (or the part of it played
-  // in one mode), or null when the run is too short to say.
+  // Correct digits (DOOM: values) per minute in a run's summary (or the part
+  // of it played in one mode), or null when the run is too short to say.
   function speed(summary) {
     const s = summary || {};
     if (!s.activeMs || s.activeMs < 10000 || (s.correct || 0) < 10) return null;
@@ -94,7 +109,7 @@ window.RunInfo = (() => {
   }
 
   return {
-    MODES, MODE_LABEL, END_LABEL, endText, seqName, modeName, modesOf, modesText,
+    MODES, MODE_LABEL, END_LABEL, endText, seqName, isBytes, unit, modeName, modesOf, modesText,
     clock, duration, num, localDate, dayKey, dateText, timeText, speed,
   };
 })();

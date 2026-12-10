@@ -582,13 +582,23 @@
     $('missing').hidden = false;
   }
 
+  // Where the digits on the display start. Runs recorded before a run began
+  // at its first digit have seqOffset at the first skip and each later skip
+  // as an "o" event; the last one is where the typing started.
+  function startOffset() {
+    let o = run.seqOffset || 0;
+    for (const ev of tl) if (ev[1] === 'o') o = ev[2];
+    return o;
+  }
+
   function describeRun() {
     const what = [];
     let name = RunInfo.seqName(run.seq);
     // Lists (primes, continued fraction) count characters, not digits, so
     // the starting digit is only given for digit sequences.
-    if (run.seqOffset > 0 && !(def && def.naturalSpaces)) {
-      name += ' from digit ' + RunInfo.num(run.seqOffset + 1);
+    const start = startOffset();
+    if (start > 0 && !(def && def.naturalSpaces)) {
+      name += ' from digit ' + RunInfo.num(start + 1);
     }
     what.push(name);
     what.push(RunInfo.modesText(run.seq, runModes()));
@@ -599,10 +609,17 @@
   }
 
   // Every mode the run was played in, from the timeline (runs recorded
-  // before run.modes existed have only the timeline).
+  // before run.modes existed have only the timeline). An "m" before the
+  // first digit (runs recorded before a run began at its first entry)
+  // replaces the starting mode: nothing was typed in it.
   function runModes() {
     const modes = [run.mode];
-    for (const ev of tl) if (ev[1] === 'm' && ev[2] !== modes[modes.length - 1]) modes.push(ev[2]);
+    let typed = false;
+    for (const ev of tl) {
+      if (ev[1] === '+') typed = true;
+      else if (ev[1] === 'm' && !typed) modes[0] = ev[2];
+      else if (ev[1] === 'm' && ev[2] !== modes[modes.length - 1]) modes.push(ev[2]);
+    }
     return modes;
   }
 
@@ -641,7 +658,7 @@
     const g = parseInt(settings['pi-group-size'], 10);
     gs = (def && def.naturalSpaces) || !(g > 0) ? 0 : g;
     spaceBoundaries = (def && def.spaceBoundaries) || null;
-    isBullet = run.mode === 'bullet';
+    isBullet = runModes()[0] === 'bullet';
     bytes = !!(def && def.bytes);
     valuePos = bytes && (run.engine || 1) >= 2;
     const bs = parseInt(settings['pi-bullet-start'], 10);
@@ -760,7 +777,11 @@
     }
     setup(r);
   }).catch((err) => {
-    showMissing("Can't open saved runs.", 'Browser error: ' + (err && err.message ? err.message : String(err)));
+    // RunStore's own messages (code 'blocked') say what to do; anything else
+    // comes from the browser. (A DOMException's code is a number.)
+    const text = err && err.message ? err.message : String(err);
+    const own = err && typeof err.code === 'string';
+    showMissing("Can't open saved runs.", own ? text : 'Browser error: ' + text);
   });
 
   // For tests and debugging.

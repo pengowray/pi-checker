@@ -18,6 +18,9 @@
 //
 // Every call returns a promise that settles when its transaction does: it
 // rejects when the transaction fails or is aborted, so no caller waits forever.
+// While an older page in another tab blocks the upgrade to this version,
+// every call rejects at once with an Error whose code is 'blocked'; so does
+// a call whose request to open the database gets no answer for OPEN_WAIT_MS.
 'use strict';
 
 window.RunStore = (() => {
@@ -26,7 +29,17 @@ window.RunStore = (() => {
   const VERSION = 2;
   const RUNS = 'runs';
   const SUMMARIES = 'summaries';
+  // A request to open the database that has had no answer for this long (no
+  // upgrade, no "blocked" event) is waiting behind another page's request
+  // that is blocked: in Chrome, a page kept for Back (the back/forward
+  // cache) keeps its request open. It is treated as blocked.
+  const OPEN_WAIT_MS = 5000;
+  const BLOCKED_TEXT = 'An older version of Pi Checker is open in another tab. Close that tab, then reload this page.';
   let dbPromise = null;
+  // The error of an open request that is blocked (see onblocked), until that
+  // request settles. A new request made meanwhile would wait behind it, with
+  // no "blocked" event of its own, so calls fail with this one instead.
+  let blockedError = null;
 
   // The run without its timeline.
   function summaryOf(run) {
@@ -55,6 +68,7 @@ window.RunStore = (() => {
 
   function open() {
     if (dbPromise) return dbPromise;
+    if (blockedError) return Promise.reject(blockedError);
     const p = new Promise((resolve, reject) => {
       if (!window.indexedDB) { reject(new Error('IndexedDB is not available')); return; }
       let req;
@@ -65,11 +79,29 @@ window.RunStore = (() => {
         return;
       }
       let blocked = false;
-      req.onupgradeneeded = () => upgrade(req.result, req.transaction);
+      // Another tab has the database open with an older version of this page,
+      // which doesn't close it on request.
+      const block = () => {
+        if (blocked) return;
+        blocked = true;
+        blockedError = Object.assign(new Error(BLOCKED_TEXT), { code: 'blocked' });
+        reject(blockedError);
+      };
+      const waiting = setTimeout(block, OPEN_WAIT_MS);
+      req.onupgradeneeded = () => {
+        clearTimeout(waiting);
+        upgrade(req.result, req.transaction);
+      };
       req.onsuccess = () => {
+        clearTimeout(waiting);
         const db = req.result;
-        // Opened after this call already failed (see onblocked): not needed.
-        if (blocked) { db.close(); return; }
+        // Opened once the older page let go, after this call already failed
+        // (see onblocked): not needed. The next call opens a new connection.
+        if (blocked) {
+          blockedError = null;
+          db.close();
+          return;
+        }
         // A newer version of the page in another tab wants to upgrade the
         // database: close this connection so it can. The next call reopens.
         db.onversionchange = () => {
@@ -79,12 +111,14 @@ window.RunStore = (() => {
         db.onclose = () => { if (dbPromise === p) dbPromise = null; };
         resolve(db);
       };
-      req.onerror = () => reject(req.error);
-      // Another tab has the database open with an older version of this page,
-      // which doesn't close it on request.
+      req.onerror = () => {
+        clearTimeout(waiting);
+        if (blocked) blockedError = null;
+        reject(req.error);
+      };
       req.onblocked = () => {
-        blocked = true;
-        reject(new Error('An older version of Pi Checker is open in another tab. Close that tab, then reload this page.'));
+        clearTimeout(waiting);
+        block();
       };
     });
     dbPromise = p;

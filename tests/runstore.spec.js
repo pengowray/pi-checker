@@ -288,3 +288,42 @@ test('the positions note is hidden when every run is counted', async ({ page }) 
   await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /digits/);
   await expect(page.locator('#positions-section .section-note')).toBeHidden();
 });
+
+test('while an older page blocks the upgrade, every call fails at once, Replay says why, and History still opens', async ({ page, context }) => {
+  // The older page: a version 1 connection that isn't closed when a newer
+  // page asks for the upgrade. (Opened from a page of this site that opens
+  // no database itself.)
+  const old = await context.newPage();
+  await old.goto('/radix.js');
+  await old.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('pi-checker', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('runs', { keyPath: 'id' }).createIndex('startedAt', 'startedAt');
+    req.onsuccess = () => { window.oldDb = req.result; resolve(); };
+    req.onerror = () => reject(req.error);
+  }));
+  const blocked = 'An older version of Pi Checker is open in another tab. Close that tab, then reload this page.';
+
+  await page.goto('/replay.html?id=some-run');
+  await expect(page.locator('#missing-text')).toHaveText("Can't open saved runs.");
+  await expect(page.locator('#missing-detail')).toHaveText(blocked);
+  // Later calls fail at once too, instead of waiting behind the blocked one.
+  const settles = () => page.evaluate(() => Promise.race([
+    RunStore.summaries().then(() => 'resolved', e => 'rejected: ' + e.message),
+    new Promise(r => setTimeout(() => r('still waiting'), 1000)),
+  ]));
+  expect(await settles()).toBe('rejected: ' + blocked);
+  expect(await settles()).toBe('rejected: ' + blocked);
+
+  // The game's History link doesn't wait for a run that can't be saved.
+  await page.goto('/');
+  for (const d of '14') await page.keyboard.press(d);
+  await page.locator('#history-link').click();
+  await expect(page).toHaveURL(/stats\.html#pi$/, { timeout: 3000 });
+  // History's own request waits behind the game page's (kept for Back), and
+  // gets no "blocked" event: it is given up after 5 s.
+  await expect(page.locator('#empty')).toHaveText("Couldn't read the runs on this device: " + blocked, { timeout: 8000 });
+
+  // Once the older page lets go, the database opens.
+  await old.evaluate(() => window.oldDb.close());
+  await expect.poll(() => page.evaluate(() => RunStore.summaries().then(() => 'opened', e => e.message))).toBe('opened');
+});

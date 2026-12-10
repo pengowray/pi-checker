@@ -19,6 +19,11 @@
     positionsSection: document.getElementById('positions-section'),
     positions: document.getElementById('chart-positions'),
     runsHeading: document.getElementById('runs-heading'),
+    // Headings that name what a position is: digit, or value (DOOM).
+    progressHeading: document.getElementById('progress-heading'),
+    speedNote: document.getElementById('speed-note'),
+    positionsHeading: document.getElementById('positions-heading'),
+    furthestHeading: document.getElementById('furthest-heading'),
     runsBody: document.querySelector('#runs-table tbody'),
     runsMore: document.getElementById('runs-more'),
   };
@@ -141,9 +146,20 @@
     if (n !== loads) return; // a later load is under way
     loadedFor = key;
     const me = owner();
-    allRuns = runs.filter(r => r.summary && (r.owner || null) === me);
+    allRuns = runs.filter(r => r.summary && (r.owner || null) === me).map(typedMode);
     clearPositions();
     render();
+  }
+
+  // Runs recorded before a run began at its first entry (DESIGN.md, "Record")
+  // could change mode before anything was typed: a skip-ahead began the run.
+  // Such a run's first part has nothing typed (modeSummary.typed 0), and it
+  // counts as played in the mode it was typed in.
+  function typedMode(r) {
+    const first = r.modeSummary;
+    if (!first || first.typed || !Array.isArray(r.modes) || r.modes.length < 2) return r;
+    const { modeSummary, ...rest } = r;
+    return { ...rest, mode: r.modes[1], modes: r.modes.slice(1) };
   }
 
   // account.js calls this after every sync and account action. The runs are
@@ -177,6 +193,12 @@
 
   function modesText(r) {
     return RunInfo.modesText(r.seq, RunInfo.modesOf(r));
+  }
+
+  // "digit" or "digits" for the sequence shown; "value" or "values" for DOOM,
+  // whose runs are counted per value.
+  function unit(n = 1) {
+    return RunInfo.unit(seqId, n);
   }
 
   // ---- Filters ----
@@ -276,7 +298,7 @@
       const a = document.createElement('a');
       a.className = 'best-run';
       a.href = 'replay.html?id=' + encodeURIComponent(run.id);
-      a.textContent = `Replay: ${modesText(run)}, ${RunInfo.dateText(run)}`;
+      a.textContent = `Replay: ${modesText(run)} · ${RunInfo.dateText(run)}`;
       div.append(a);
     }
     return div;
@@ -284,17 +306,20 @@
 
   // Why a run has no speed (RunInfo.speed), for the Fastest tile and the
   // speed chart.
-  const NO_SPEED = 'No run of at least 10 seconds and 10 correct digits yet';
+  function noSpeed() {
+    return `No run of at least 10 seconds and 10 correct ${unit(2)} yet`;
+  }
 
   function renderTiles(runs) {
     const far = best(runs, r => summaryOf(r).reached);
     const streak = best(runs, r => summaryOf(r).bestStreak);
     const fast = best(runs, r => RunInfo.speed(summaryOf(r)));
     const totalMs = runs.reduce((a, r) => a + (summaryOf(r).activeMs || 0), 0);
+    const none = `No correct ${unit(2)} yet`;
     els.tiles.replaceChildren(
-      tile('Furthest digit', far && RunInfo.num(far.v), far ? '' : 'No correct digits yet', far && far.r),
-      tile('Longest streak', streak && RunInfo.num(streak.v), streak ? 'correct in a row' : 'No correct digits yet', streak && streak.r),
-      tile('Fastest', fast && Math.round(fast.v), fast ? 'correct digits/min' : NO_SPEED, fast && fast.r),
+      tile(`Furthest ${unit()}`, far && RunInfo.num(far.v), far ? '' : none, far && far.r),
+      tile('Longest streak', streak && RunInfo.num(streak.v), streak ? 'correct in a row' : none, streak && streak.r),
+      tile('Fastest', fast && Math.round(fast.v), fast ? `correct ${unit(2)}/min` : noSpeed(), fast && fast.r),
       tile('Time played', RunInfo.duration(totalMs), '', null, `${RunInfo.num(runs.length)} ${runs.length === 1 ? 'run' : 'runs'}`),
     );
   }
@@ -307,9 +332,9 @@
     return [
       `<b>Started ${esc(RunInfo.dateText(r))} ${esc(RunInfo.timeText(r))}</b>`,
       esc(`${modesText(r)}. ${ended}`),
-      esc(`Furthest digit: ${RunInfo.num(s.reached)}`),
+      esc(`Furthest ${unit()}: ${RunInfo.num(s.reached)}`),
       esc(`Correct: ${RunInfo.num(s.correct)}, wrong: ${RunInfo.num(s.wrong)}`),
-      esc(`Time: ${RunInfo.clock(s.activeMs)}` + (speed ? `, ${Math.round(speed)} correct digits/min` : '')),
+      esc(`Time: ${RunInfo.clock(s.activeMs)}` + (speed ? `, ${Math.round(speed)} correct ${unit(2)}/min` : '')),
       TOUCH ? '<i>Tap again to replay</i>' : '<i>Click to replay</i>',
     ].join('<br>');
   }
@@ -384,10 +409,10 @@
     fitLegend(c);
     onRunClick(c);
     els.progress.setAttribute('aria-label',
-      `Furthest digit in each of ${runs.length} runs over time. Best: ${RunInfo.num(top)}.`);
+      `Furthest ${unit()} in each of ${runs.length} runs over time. Best: ${RunInfo.num(top)}.`);
   }
 
-  // Whether the speed chart shows NO_SPEED instead of points. The message's
+  // Whether the speed chart shows noSpeed() instead of points. The message's
   // wrap width is set in pixels when it is drawn, so a resize draws it again.
   let speedEmpty = false;
 
@@ -407,14 +432,14 @@
       graphic: withSpeed.length ? [] : [{
         type: 'text', left: 'center', top: 'middle',
         style: {
-          text: NO_SPEED, fill: t.ink2, fontStyle: 'italic', fontSize: 14,
+          text: noSpeed(), fill: t.ink2, fontStyle: 'italic', fontSize: 14,
           width: Math.max(200, els.speed.clientWidth - 40), overflow: 'break', textAlign: 'center',
         },
       }],
     }, true);
     fitLegend(c);
     onRunClick(c);
-    els.speed.setAttribute('aria-label', `Correct digits per minute in ${withSpeed.length} runs over time.`);
+    els.speed.setAttribute('aria-label', `Correct ${unit(2)} per minute in ${withSpeed.length} runs over time.`);
   }
 
   function renderDays(t) {
@@ -516,7 +541,8 @@
       let lastAdd = null;
       for (const ev of r.timeline || []) {
         const kind = ev[1];
-        if (kind === 'm' && opts.untilModeChange) break;
+        // (An "m" before the first digit: see typedMode.)
+        if (kind === 'm' && opts.untilModeChange && lastAdd !== null) break;
         if (kind === '-') {
           for (let i = ev[2]; i < entries.length; i++) settle(entries[i]);
           if (ev[2] < entries.length) entries.length = ev[2];
@@ -639,8 +665,10 @@
       }
       // The filter changed while the timelines were read.
       if (positionsWant !== want) return;
-      c.hideLoading();
     }
+    // Also clears a spinner left by a filter chosen and left again while
+    // its timelines were read.
+    c.hideLoading();
     positionsShown = want.key;
     drawPositions(t, rows);
   }
@@ -665,8 +693,13 @@
       return;
     }
     els.positionsSection.hidden = false;
-    positionsNote.hidden = runs.length <= POSITIONS_MAX;
-    positionsNote.textContent = `Based on the newest ${RunInfo.num(POSITIONS_MAX)} of ${RunInfo.num(runs.length)} runs.`;
+    // Says when the chart counts fewer runs than the filter has: only the
+    // newest, or (DOOM) not the runs recorded before engine 2.
+    const old = runs.length - usable.length;
+    const capped = newest.length < usable.length;
+    positionsNote.hidden = !old && !capped;
+    positionsNote.textContent = `Based on ${capped ? 'the newest ' : ''}${RunInfo.num(newest.length)} of ${RunInfo.num(runs.length)} runs.` +
+      (old ? ` ${RunInfo.num(old)} ${old === 1 ? 'run' : 'runs'} recorded by an older version of Pi Checker ${old === 1 ? 'is' : 'are'} left out.` : '');
     // A new object each time, so a read started for an earlier filter or an
     // earlier load of the runs doesn't draw.
     positionsWant = { key, runs: newest, opts: { untilModeChange: mode !== 'all', bytes } };
@@ -680,21 +713,25 @@
       return;
     }
     els.positionsSection.hidden = false;
-    // DOOM's positions are values, numbered and named as in its C source
-    // (rndtable[0] is the first value).
+    // Positions are numbered from 1, as the tiles and the Runs table count
+    // them: digit 1 is the first one after the integer part ("3." of π),
+    // value 1 is DOOM's first value. DOOM's tooltips also give the value's
+    // name in its C source, as the game's keypad hint does (value 1 is
+    // rndtable[0]).
     const def = SEQUENCES[seqId];
     const bytes = !!(def && def.bytes);
-    const index = pos => (bytes ? pos + (def.firstTerm || 0) : pos + 1);
-    const name = pos => (bytes && def.termRef ? def.termRef(index(pos)) : `digit ${RunInfo.num(index(pos))}`);
-    const title = pos => (bytes && def.termRef ? name(pos) : `Digit ${RunInfo.num(index(pos))}`);
+    const index = pos => pos + 1;
+    const cName = pos => (bytes && def.termRef ? def.termRef(pos + (def.firstTerm || 0)) : '');
+    const name = pos => `${unit()} ${RunInfo.num(index(pos))}` + (cName(pos) ? ` (${cName(pos)})` : '');
+    const title = pos => name(pos).replace(/^./, c => c.toUpperCase());
     const valueAt = r => (bytes ? (def.bytes[r.pos] === undefined ? '' : String(def.bytes[r.pos])) : r.digit);
     const labels = rows.map(r => (r.gap ? '…' : String(index(r.pos))));
     const tip = p => {
       const r = rows[p.dataIndex];
       if (r.gap) {
-        return esc(r.from === r.to
-          ? `No run typed ${name(r.from)}`
-          : `No run typed ${bytes ? 'values' : 'digits'} ${RunInfo.num(index(r.from))} to ${RunInfo.num(index(r.to))}`);
+        if (r.from === r.to) return esc(`No run typed ${name(r.from)}`);
+        const names = cName(r.from) ? ` (${cName(r.from)} to ${cName(r.to)})` : '';
+        return esc(`No run typed ${unit(2)} ${RunInfo.num(index(r.from))} to ${RunInfo.num(index(r.to))}${names}`);
       }
       const v = valueAt(r);
       const lines = [`<b>${esc(title(r.pos))}</b>` + (v ? `: ${esc(v)}` : '')];
@@ -713,7 +750,7 @@
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       title: [
         { text: 'Runs with a mistake at each position', left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
-        { text: 'Median pause before each digit (seconds)', left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
+        { text: `Median pause before each ${unit()} (seconds)`, left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
       ],
       grid: [
         { left: 8, right: 16, top: 28, height: '32%', containLabel: true },
@@ -740,10 +777,9 @@
       ],
     }, true);
     const worst = rows.reduce((a, b) => (!b.gap && b.wrong > a.wrong ? b : a), rows[0]);
-    const what = bytes ? 'values' : 'digits';
     els.positions.setAttribute('aria-label', worst.wrong
-      ? `Mistakes and pauses at each of ${count} ${what}. Most mistakes at ${name(worst.pos)}: ${worst.wrong}.`
-      : `Pauses at each of ${count} ${what}. No mistakes.`);
+      ? `Mistakes and pauses at each of ${count} ${unit(2)}. Most mistakes at ${name(worst.pos)}: ${worst.wrong}.`
+      : `Pauses at each of ${count} ${unit(2)}. No mistakes.`);
   }
 
   // ---- Runs table ----
@@ -795,9 +831,18 @@
   });
 
   // ---- Page ----
+  // The page's own headings name a position as a digit, or a value (DOOM).
+  function renderHeadings() {
+    els.progressHeading.textContent = `Furthest ${unit()} in each run`;
+    els.speedNote.textContent = `Correct ${unit(2)} per minute. Runs under 10 seconds or with fewer than 10 correct ${unit(2)} are left out.`;
+    els.positionsHeading.textContent = `Mistakes and pauses by ${unit()}`;
+    els.furthestHeading.textContent = `Furthest ${unit()}`;
+  }
+
   function renderContent() {
     const runs = filtered();
     const t = theme();
+    renderHeadings();
     renderTiles(runs);
     renderProgress(t, runs);
     renderSpeed(t, runs);

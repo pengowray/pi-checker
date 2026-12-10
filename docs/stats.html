@@ -19,7 +19,7 @@
   </script>
   <link rel="stylesheet" href="style.css?v=18">
   <link rel="stylesheet" href="pages.css?v=1">
-  <link rel="stylesheet" href="stats.css?v=2">
+  <link rel="stylesheet" href="stats.css?v=3">
 </head>
 <body class="page">
   <header>
@@ -49,13 +49,13 @@
       </section>
 
       <section class="page-section">
-        <h2>Furthest digit in each run</h2>
+        <h2 id="progress-heading">Furthest digit in each run</h2>
         <div class="chart" id="chart-progress" role="img"></div>
       </section>
 
       <section class="page-section">
         <h2>Speed in each run</h2>
-        <p class="section-note">Correct digits per minute. Runs under 10 seconds or with fewer than 10 correct digits are left out.</p>
+        <p class="section-note" id="speed-note">Correct digits per minute. Runs under 10 seconds or with fewer than 10 correct digits are left out.</p>
         <div class="chart" id="chart-speed" role="img"></div>
       </section>
 
@@ -65,7 +65,7 @@
       </section>
 
       <section class="page-section" id="positions-section">
-        <h2>Mistakes and pauses by digit</h2>
+        <h2 id="positions-heading">Mistakes and pauses by digit</h2>
         <div class="chart chart-tall" id="chart-positions" role="img"></div>
       </section>
 
@@ -77,7 +77,7 @@
               <tr>
                 <th>Started</th>
                 <th>Mode</th>
-                <th class="n">Furthest digit</th>
+                <th class="n" id="furthest-heading">Furthest digit</th>
                 <th class="n wide">Correct</th>
                 <th class="n wide">Wrong</th>
                 <th class="n">Time</th>
@@ -99,11 +99,11 @@
   <script src="sequences.js?v=14"></script>
   <script src="radix.js?v=1"></script>
   <script src="sequence-defs.js?v=5"></script>
-  <script src="runstore.js?v=2"></script>
-  <script src="runinfo.js?v=2"></script>
-  <script src="app-bridge.js?v=2"></script>
-  <script src="sync.js?v=2"></script>
-  <script src="stats.js?v=2"></script>
-  <script src="account.js?v=2"></script>
+  <script src="runstore.js?v=3"></script>
+  <script src="runinfo.js?v=3"></script>
+  <script src="app-bridge.js?v=3"></script>
+  <script src="sync.js?v=3"></script>
+  <script src="stats.js?v=3"></script>
+  <script src="account.js?v=3"></script>
 </body>
 </html>

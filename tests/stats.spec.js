@@ -112,7 +112,7 @@ test('a hardcore run continued in practice counts only its hardcore part under H
   const furthest = page.locator('.best-tile').first().locator('.best-value');
   await expect(furthest).toHaveText('10');
   const row = page.locator('#runs-table tbody tr').first();
-  await expect(row.locator('td').nth(1)).toHaveText('Hardcore, then Practice');
+  await expect(row.locator('td').nth(1)).toHaveText('Hardcore → Practice');
   await expect(row.locator('td').nth(6)).toHaveText('Restarted');
 
   await openPositions(page);
@@ -121,7 +121,7 @@ test('a hardcore run continued in practice counts only its hardcore part under H
   await page.evaluate(() => document.querySelector('#mode-filter input[value="hardcore"]').click());
   await expect(furthest).toHaveText('5');
   await expect(row.locator('td').nth(2)).toHaveText('5');
-  await expect(page.locator('.best-tile a.best-run').first()).toContainText('Replay: Hardcore, then Practice');
+  await expect(page.locator('.best-tile a.best-run').first()).toContainText('Replay: Hardcore → Practice · ');
   // The positions chart stops where practice began.
   await expect.poll(async () => (await positionsOption(page)).wrong).toEqual([0, 0, 0, 0, 0, 1]);
 });
@@ -304,8 +304,131 @@ test('mistakes by digit for DOOM: one row per value, and the pause before each v
   await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /each of 3 values/);
   const got = await page.evaluate(() => {
     const o = echarts.getInstanceByDom(document.getElementById('chart-positions')).getOption();
-    return { labels: o.xAxis[0].data, pauses: o.series[1].data };
+    return { labels: o.xAxis[0].data, pauses: o.series[1].data, title: o.title[1].text };
   });
-  expect(got.labels).toEqual(['0', '1', '2']);
+  // Numbered from 1, as the Furthest value tile counts them.
+  expect(got.labels).toEqual(['1', '2', '3']);
   expect(got.pauses).toEqual([null, 2000, 2500]);
+  expect(got.title).toBe('Median pause before each value (seconds)');
+  // The run recorded by engine 1 is left out, and the note says so.
+  await expect(page.locator('#positions-section .section-note')).toHaveText(
+    'Based on 1 of 2 runs. 1 run recorded by an older version of Pi Checker is left out.');
+  // DOOM's headings count values.
+  await expect(page.locator('#positions-heading')).toHaveText('Mistakes and pauses by value');
+  await expect(page.locator('#progress-heading')).toHaveText('Furthest value in each run');
+  await expect(page.locator('#furthest-heading')).toHaveText('Furthest value');
+  await expect(page.locator('.best-tile .stat-label').first()).toHaveText('Furthest value');
+  await expect(page.locator('.best-tile').nth(2)).toContainText('No run of at least 10 seconds and 10 correct values yet');
+});
+
+test('DOOM tooltips name each value by number and by its name in the C source, gaps included', async ({ page }) => {
+  await page.goto('/stats.html');
+  const summary = { typed: 4, correct: 4, wrong: 0, fixed: 0, missed: 0, skipped: 0, reached: 9, bestStreak: 2, activeMs: 7000 };
+  const v = (t, ch, pos) => [t, '+', ch, 'c', pos];
+  await putRuns(page, [makeRun({
+    seq: 'doom', summary, timeline: [
+      v(0, '0', 0), v(100, ' ', null), v(200, '8', 1), v(300, ' ', null),
+      v(400, '2', 3), v(500, '2', 3), v(600, '0', 3), v(700, ' ', null),
+      v(800, '7', 8), v(900, '4', 8),
+    ],
+  })]);
+  await page.reload();
+  await page.locator('#positions-section').scrollIntoViewIfNeeded();
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /values/);
+  const tips = await page.evaluate(() => {
+    const c = echarts.getInstanceByDom(document.getElementById('chart-positions'));
+    const labels = c.getOption().xAxis[0].data;
+    const fmt = c.getOption().tooltip[0].formatter;
+    return { labels, tips: labels.map((_, i) => fmt([{ dataIndex: i }])) };
+  });
+  expect(tips.labels).toEqual(['1', '2', '…', '4', '…', '9']);
+  expect(tips.tips[2]).toBe('No run typed value 3 (rndtable[2])');
+  expect(tips.tips[3]).toContain('<b>Value 4 (rndtable[3])</b>: 220');
+  expect(tips.tips[4]).toBe('No run typed values 5 to 8 (rndtable[4] to rndtable[7])');
+});
+
+test('the positions chart\'s loading spinner goes when a filter already read is shown', async ({ page }) => {
+  await page.goto('/stats.html');
+  await page.addScriptTag({ path: SEED });
+  await page.evaluate(() => seedRuns({ count: 40 }));
+  await page.reload();
+  await page.locator('#positions-section').scrollIntoViewIfNeeded();
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /digits/);
+  // Reading timelines takes 1.5 s from here on.
+  await page.evaluate(() => {
+    const timelines = RunStore.timelines.bind(RunStore);
+    RunStore.timelines = ids => new Promise(r => setTimeout(r, 1500)).then(() => timelines(ids));
+  });
+  const choose = m => page.evaluate(m => document.querySelector(`#mode-filter input[value="${m}"]`).click(), m);
+  const modes = await page.evaluate(() => [...document.querySelectorAll('#mode-filter input')].map(i => i.value));
+  const [first, second] = modes.filter(m => m !== 'all');
+  await choose(first);   // read, then drawn
+  await page.waitForTimeout(1800);
+  await choose(second);  // not read yet: the spinner shows
+  await choose('all');   // read before, not the one drawn: drawn at once
+  await expect.poll(() => page.evaluate(() => !!echarts.getInstanceByDom(document.getElementById('chart-positions'))._loadingFX)).toBe(false);
+  await page.waitForTimeout(1800);
+  const loading = await page.evaluate(() => !!echarts.getInstanceByDom(document.getElementById('chart-positions'))._loadingFX);
+  expect(loading).toBe(false);
+});
+
+test('DOOM Nightmare: the value that ended the run is a mistake in the chart and the table', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await page.locator('#settings-toggle').click();
+  await page.locator('#sequence').selectOption('doom');
+  await page.locator('#settings-close').click();
+  await page.keyboard.type('0,8,109,9'); // 220 goes at rndtable[3]
+  await page.locator('#reset-btn').click();
+  await page.locator('#history-link').click();
+  await expect(page).toHaveURL(/stats\.html#doom$/);
+  const row = page.locator('#runs-table tbody tr').first();
+  await expect(row.locator('td').nth(4)).toHaveText('1');
+  await page.locator('#positions-section').scrollIntoViewIfNeeded();
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /values/);
+  expect((await positionsOption(page)).wrong).toEqual([0, 0, 0, 1]);
+});
+
+test('a run stored with a mode change before its first digit counts in the mode it was typed in', async ({ page }) => {
+  // As recorded before a run began at its first entry: a skip in Hardcore
+  // began the run, then Practice was turned on and 10 digits typed.
+  await page.goto('/stats.html');
+  const zero = { typed: 0, correct: 0, wrong: 0, fixed: 0, missed: 0, skipped: 0, reached: 0, bestStreak: 0, activeMs: 0 };
+  await putRuns(page, [makeRun({
+    mode: 'hardcore', modes: ['hardcore', 'practice'], seqOffset: 1, modeSummary: zero,
+    summary: { ...zero, typed: 10, correct: 10, reached: 11, bestStreak: 10, activeMs: 5000 },
+    timeline: [[0, 'm', 'practice'], ...typedTimeline('4159265358', 1).map(([t, ...ev]) => [t + 1000, ...ev])],
+  })]);
+  await page.reload();
+  await expect(page.locator('#mode-filter label')).toHaveText(['All 1', 'Practice 1']);
+  await page.evaluate(() => document.querySelector('#mode-filter input[value="practice"]').click());
+  await expect(page.locator('.best-tile').first().locator('.best-value')).toHaveText('11');
+  await expect(page.locator('#runs-table tbody td').nth(1)).toHaveText('Practice');
+  await openPositions(page);
+  expect((await positionsOption(page)).labels).toEqual(['2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+});
+
+test('DOOM Nightmare continued in practice: the Nightmare part keeps the value that ended it', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await page.locator('#settings-toggle').click();
+  await page.locator('#sequence').selectOption('doom');
+  await page.locator('#settings-close').click();
+  await page.keyboard.type('0,9'); // 8 goes second
+  await page.locator('#continue-btn').click();
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('8,109,');
+  await page.evaluate(() => PiRecorder.flush());
+  const kinds = await page.evaluate(async () => (await RunStore.all())[0].timeline.map(ev => ev[1]).join(''));
+  // The end, then the mode change, then what practice changed.
+  expect(kinds).toMatch(/^[^m]*em[^m]*$/);
+  await page.locator('#reset-btn').click();
+  await page.locator('#history-link').click();
+  await expect(page.locator('#runs-heading')).toHaveText('Runs (1)');
+  await page.locator('#positions-section').scrollIntoViewIfNeeded();
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /values/);
+  expect((await positionsOption(page)).wrong).toEqual([0, 1, 0]);
+  await page.evaluate(() => document.querySelector('#mode-filter input[value="hardcore"]').click());
+  await expect.poll(async () => (await positionsOption(page)).wrong).toEqual([0, 1]);
+  await expect(page.locator('#runs-table tbody td').nth(1)).toHaveText('Nightmare → Hey, not too rough');
 });

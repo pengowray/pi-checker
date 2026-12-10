@@ -74,3 +74,41 @@ test('outside the app the theme toggle works and nothing is sent', async ({ page
   expect(after).not.toBe(before);
   expect(errors).toEqual([]);
 });
+
+// The app's Back button calls window.PiBack() when the page defines it
+// (MainActivity.CLOSE_PAGE_DIALOG): true when it closed a dialog, otherwise
+// Back goes back a page.
+test('PiBack closes the dialog on top and says whether it closed one', async ({ page }) => {
+  await page.goto('/');
+  expect(await page.evaluate(() => typeof window.PiBack)).toBe('function');
+  expect(await page.evaluate(() => window.PiBack())).toBe(false);
+
+  const dialogs = {
+    'settings-modal': () => page.locator('#settings-toggle').click(),
+    'skip-modal': () => page.evaluate(() => openSkipModal()),
+    'missed-modal': () => page.evaluate(() => openMissedModal()),
+    'bullet-score-modal': () => page.evaluate(() => openBulletScoreModal()),
+  };
+  for (const [id, open] of Object.entries(dialogs)) {
+    await open();
+    await expect(page.locator('#' + id)).toBeVisible();
+    expect(await page.evaluate(() => window.PiBack()), id).toBe(true);
+    await expect(page.locator('#' + id)).toBeHidden();
+    expect(await page.evaluate(() => window.PiBack()), id).toBe(false);
+  }
+
+  // Two open at once: the one later in the page is drawn on top and closes first.
+  await page.locator('#settings-toggle').click();
+  await page.evaluate(() => openSkipModal());
+  expect(await page.evaluate(() => window.PiBack())).toBe(true);
+  await expect(page.locator('#skip-modal')).toBeHidden();
+  await expect(page.locator('#settings-modal')).toBeVisible();
+  expect(await page.evaluate(() => window.PiBack())).toBe(true);
+  await expect(page.locator('#settings-modal')).toBeHidden();
+
+  // History and Replay have no dialogs: Back goes back a page.
+  for (const url of ['/stats.html', '/replay.html']) {
+    await page.goto(url);
+    expect(await page.evaluate(() => window.PiBack()), url).toBe(false);
+  }
+});

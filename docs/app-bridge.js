@@ -71,3 +71,19 @@ window.PiPlatformReady = PiNative.available
       return window.PiPlatform;
     }).catch(() => window.PiPlatform)
   : Promise.resolve(window.PiPlatform);
+
+// The Android app's Back button calls window.PiBack() when the page defines
+// it, and stops there when it returns true; otherwise Back goes back a page
+// (MainActivity.CLOSE_PAGE_DIALOG, and "Back" in pi-checker-android's
+// DESIGN.md). This closes the dialog drawn on top: the last open .modal in
+// the page (the modals share one z-index), by clicking its [data-close]
+// element, which each dialog's click handler treats as Close. tests/
+// app-bridge.spec.js checks it with every dialog of the game.
+window.PiBack = () => {
+  const open = document.querySelectorAll('.modal:not([hidden])');
+  const modal = open[open.length - 1];
+  const close = modal && modal.querySelector('[data-close]');
+  if (!close) return false;
+  close.click();
+  return true;
+};

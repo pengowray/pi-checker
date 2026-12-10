@@ -149,7 +149,7 @@ function local(page, uid) {
   }), uid);
 }
 
-const accountLine = page => page.locator('#account-section .section-note');
+const accountLine = page => page.locator('#account-section .sync-status');
 
 test('a sync stops when another account signs in: no request, run or cursor crosses accounts', async ({ page, baseURL }) => {
   const s = stubServer();
@@ -310,19 +310,22 @@ test('429 waits are at most 60 s each and 5 in a row, and the download still run
   ]);
   expect(got.status.error).toBe(busy);
   expect(got.status.unsent).toBe(2);
-  await expect(accountLine(page)).toHaveText(`2 runs not backed up yet. ${busy}`);
+  await expect(accountLine(page)).toHaveText(`Couldn't sync: ${busy} 2 runs not backed up yet.`);
 });
 
-for (const [limit, reason] of [
-  ['runs', 'your account has reached its limit on the number of runs'],
-  ['bytes', 'your account has reached its storage limit'],
+for (const [limit, max, reason] of [
+  ['runs', 20000, 'your account has reached its limit of 20,000 runs'],
+  ['bytes', 200 * 1024 * 1024, 'your account has reached its storage limit of 200 MB'],
+  // A server that doesn't say what the limit is.
+  ['runs', undefined, 'your account has reached its limit on the number of runs'],
+  ['bytes', undefined, 'your account has reached its storage limit'],
 ]) {
-  test(`a 413 for the account's "${limit}" limit stops sending, leaves the runs unsent, and says the account is full`, async ({ page, baseURL }) => {
+  test(`a 413 for the account's "${limit}" limit${max ? '' : ' without "max"'} stops sending, leaves the runs unsent, and says the account is full`, async ({ page, baseURL }) => {
     const s = stubServer();
     s.store('a@example.com', serverRun('remote-1'));
     let full = true;
     s.hooks.push(r => (r.method === 'PUT' && full
-      ? { status: 413, body: { error: 'Run not saved: your account has reached a limit. Delete some runs on the history page.', limit } }
+      ? { status: 413, body: { error: 'Run not saved: your account has reached a limit. Delete some runs on the history page.', limit, max } }
       : undefined));
     await routeServer(page, s);
     await open(page, baseURL, { runs: ['a-1', 'a-2', 'a-3'].map(id => localRun(id, 'user-a')), session: s.signIn('a@example.com') });
@@ -332,8 +335,8 @@ for (const [limit, reason] of [
     let got = await local(page, 'user-a');
     expect(got.runs.filter(r => r.id.startsWith('a-'))).toEqual(['a-1', 'a-2', 'a-3'].map(id => ({ id, owner: 'user-a', synced: false, error: null })));
     expect(got.runs.find(r => r.id === 'remote-1').synced).toBe(true);
-    expect(got.status).toMatchObject({ full: limit, error: null, unsent: 3 });
-    await expect(accountLine(page)).toHaveText(new RegExp(`^3 runs not backed up: ${reason}\\. Last sync .+\\.$`));
+    expect(got.status).toMatchObject({ full: { limit, max: max ?? null }, error: null, unsent: 3 });
+    await expect(accountLine(page)).toHaveText(new RegExp(`^3 runs not backed up: ${reason}\\. They stay on this device\\. Last sync .+\\.$`));
 
     // Once the account has room, the next sync sends them.
     full = false;
@@ -363,7 +366,31 @@ test('a 413 for one run\'s size marks that run and sends the others', async ({ p
     { id: 'a-2', owner: 'user-a', synced: false, error: tooLarge },
     { id: 'a-3', owner: 'user-a', synced: true, error: null },
   ]);
-  expect(got.status).toMatchObject({ full: null, error: null, unsent: 1 });
+  // Refused for good: not counted as waiting to be sent, and said apart.
+  expect(got.status).toMatchObject({ full: null, error: null, unsent: 0, refused: [{ reason: tooLarge, count: 1 }] });
+  await expect(accountLine(page)).toHaveText(/^Last sync .+\.$/);
+  await expect(page.locator('#account-section .sync-refused')).toHaveText(`1 run can't be backed up. ${tooLarge}`);
+
+  // The next sync doesn't send it again; a new epoch (a restored server) does.
+  await page.locator('#account-section button', { hasText: 'Sync now' }).click();
+  await settled(page);
+  expect(s.puts()).toEqual(['a-1', 'a-2', 'a-3']);
+  s.hooks.length = 0;
+  s.epoch = 'epoch-2';
+  await page.locator('#account-section button', { hasText: 'Sync now' }).click();
+  await settled(page);
+  expect(s.puts().filter(id => id === 'a-2').length).toBe(2);
+  expect((await local(page, 'user-a')).status).toMatchObject({ unsent: 0, refused: [] });
+  await expect(accountLine(page)).toContainText('All runs backed up.');
+});
+
+test('a failed sync with every run sent says only that it failed, and why', async ({ page, baseURL }) => {
+  const s = stubServer();
+  s.hooks.push(r => (r.path === '/v1/me' ? { status: 503, body: { error: 'Server is down for maintenance.' } } : undefined));
+  await routeServer(page, s);
+  await open(page, baseURL, { runs: [localRun('a-1', 'user-a', { syncedAt: Date.now() })], session: s.signIn('a@example.com') });
+  await settled(page);
+  await expect(accountLine(page)).toHaveText("Couldn't sync: Server is down for maintenance.");
 });
 
 test('a new epoch from GET /v1/me marks this user\'s runs unsent and downloads from the start', async ({ page, baseURL }) => {
@@ -486,7 +513,7 @@ test('a request with no answer for 30 s ends the sync with an error and turns Sy
   const got = await local(page, 'user-a');
   expect(got.status).toMatchObject({ running: false, error: 'Connection to the server timed out', unsent: 1 });
   await expect(syncButton).toBeEnabled();
-  await expect(accountLine(page)).toHaveText('1 run not backed up yet. Connection to the server timed out.');
+  await expect(accountLine(page)).toHaveText("Couldn't sync: Connection to the server timed out. 1 run not backed up yet.");
 });
 
 test('deleting the account during a sync leaves none of its runs or sync data on the device', async ({ page, baseURL }) => {
@@ -528,13 +555,13 @@ test('the sync status is cleared when the account changes, and a server message 
   await routeServer(page, s);
   await open(page, baseURL, { runs: [localRun('a-1', 'user-a')], session: s.signIn('a@example.com') });
   await settled(page);
-  await expect(accountLine(page)).toHaveText('1 run not backed up yet. Internal error.');
+  await expect(accountLine(page)).toHaveText("Couldn't sync: Internal error. 1 run not backed up yet.");
 
   // B's first sync is under way: A's error and count are gone.
   await page.evaluate(async () => { await PiAccount.signOut(); await PiAccount.signInDev('b@example.com'); });
   await expect.poll(() => g.held).toBe(1);
   await expect(accountLine(page)).toHaveText('Checking the server…');
-  expect(await page.evaluate(() => ({ ...PiSync.status }))).toMatchObject({ error: null, unsent: 0, lastSyncAt: null, running: true });
+  expect(await page.evaluate(() => ({ ...PiSync.status }))).toMatchObject({ error: null, unsent: 0, refused: [], lastSyncAt: null, running: true });
 
   g.release();
   await settled(page);

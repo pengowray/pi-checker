@@ -92,8 +92,8 @@ window.PiAccount = (() => {
   // Error whose code is:
   //   'no-server', 'offline', 'timeout' (see TIMEOUT_MS),
   //   'stopped' (opts.signal was aborted), or
-  //   'http', with status, and limit (a 413's "limit") and retryAfter (seconds)
-  //   when the server sent them.
+  //   'http', with status, and limit and max (a 413's "limit" and "max") and
+  //   retryAfter (seconds) when the server sent them.
   // opts.session: the session whose token is sent, by default the current one.
   //   A sync sends the session it started with, whoever signs in meanwhile.
   async function api(method, path, body, opts = {}) {
@@ -148,6 +148,7 @@ window.PiAccount = (() => {
         code: 'http',
         status: res.status,
         limit: (data && data.limit) || null,
+        max: (data && typeof data.max === 'number') ? data.max : null,
         retryAfter: retryAfterSecs(res.headers.get('Retry-After')),
       });
     }
@@ -232,15 +233,21 @@ window.PiSync = (() => {
   let current = null;   // that sync's {uid, session, ctrl, full}
   let again = false;
   let timer = null;
-  // lastSyncAt, error, unsent and full describe the last sync of the user
-  // signed in now, and are cleared when the user changes.
-  //   full: 'runs' or 'bytes' when that sync stopped sending runs because
-  //     the account reached the server's limit on the number of runs or on
-  //     stored bytes; the runs stay unsent and go in a later sync.
+  // lastSyncAt, error, unsent, refused and full describe the last sync of the
+  // user signed in now, and are cleared when the user changes.
+  //   unsent: finished runs not on the server yet, which a later sync sends.
+  //   refused: runs the server won't take (they have syncError), as
+  //     [{reason, count}], the most common reason first. Not sent again,
+  //     and not counted in unsent.
+  //   full: {limit, max} when that sync stopped sending runs because the
+  //     account reached the server's limit on the number of runs (limit
+  //     'runs', max a count) or on stored bytes ('bytes', max in bytes; null
+  //     when the server didn't say). The runs stay unsent and go in a later
+  //     sync.
   //   running: a sync is under way.
   //   changes: runs that sync has added to or removed from this device since
   //     the page opened. The History page reads its runs again when this grows.
-  const status = { lastSyncAt: null, error: null, unsent: 0, full: null, running: false, changes: 0 };
+  const status = { lastSyncAt: null, error: null, unsent: 0, refused: [], full: null, running: false, changes: 0 };
   let statusFor = null;   // the user id that status describes
   const listeners = new Set();
 
@@ -306,7 +313,9 @@ window.PiSync = (() => {
   // which loses the runs it got after that backup. When the epoch differs
   // from the one stored for this user, the user's runs are marked unsent and
   // the cursor is removed, so this sync sends every run again (the server
-  // answers 200 for a run it still has) and downloads from the start.
+  // answers 200 for a run it still has) and downloads from the start. Runs
+  // the server refused are sent again too: a restored server may no longer
+  // have the run that conflicted with one.
   // Returns true when it changed.
   async function useEpoch(ctx, epoch) {
     if (typeof epoch !== 'string' || !epoch) return false;
@@ -315,8 +324,9 @@ window.PiSync = (() => {
     if (stored === epoch) return false;
     if (stored !== null) {
       await RunStore.update(r => {
-        if (r.owner !== ctx.uid || !r.syncedAt) return undefined;
+        if (r.owner !== ctx.uid || !(r.syncedAt || r.syncError)) return undefined;
         r.syncedAt = null;
+        delete r.syncError;
         return r;
       });
       localStorage.removeItem(cursorKey(ctx.uid));
@@ -347,7 +357,7 @@ window.PiSync = (() => {
         if (e.status === 413 && (e.limit === 'runs' || e.limit === 'bytes')) {
           // The account is full. This run and the rest stay unsent and go in
           // a later sync, if the account has room by then.
-          ctx.full = e.limit;
+          ctx.full = { limit: e.limit, max: e.max };
           return null;
         }
         if (e.status === 409 || e.status === 400 || e.status === 413) {
@@ -399,9 +409,20 @@ window.PiSync = (() => {
     }
   }
 
-  async function unsentCount(uid) {
+  // This user's finished runs not on the server: {unsent, refused}, as in
+  // status.
+  async function notSent(uid) {
     const runs = await RunStore.summaries();
-    return runs.filter(r => r.owner === uid && r.closed && !r.syncedAt).length;
+    let unsent = 0;
+    const reasons = new Map();
+    for (const r of runs) {
+      if (r.owner !== uid || !r.closed || r.syncedAt) continue;
+      if (r.syncError) reasons.set(r.syncError, (reasons.get(r.syncError) || 0) + 1);
+      else unsent += 1;
+    }
+    const refused = [...reasons].map(([reason, count]) => ({ reason, count }))
+      .sort((a, b) => b.count - a.count);
+    return { unsent, refused };
   }
 
   async function run() {
@@ -427,12 +448,12 @@ window.PiSync = (() => {
       current = null;
     }
     if (error && error.code === 'stopped') return;
-    let unsent = null;
-    try { unsent = await unsentCount(uid); } catch (e) { /* keep the last count */ }
+    let counts = null;
+    try { counts = await notSent(uid); } catch (e) { /* keep the last counts */ }
     try { check(ctx); } catch (e) { return; }   // status now describes another user
     statusFor = uid;
     status.full = ctx.full;
-    if (unsent !== null) status.unsent = unsent;
+    if (counts) Object.assign(status, counts);
     if (error) {
       status.error = error.message;
     } else {
@@ -482,7 +503,7 @@ window.PiSync = (() => {
     const uid = PiAccount.userId();
     if (uid !== statusFor) {
       statusFor = uid;
-      Object.assign(status, { lastSyncAt: null, error: null, unsent: 0, full: null });
+      Object.assign(status, { lastSyncAt: null, error: null, unsent: 0, refused: [], full: null });
     }
   });
 

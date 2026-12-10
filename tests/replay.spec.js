@@ -155,6 +155,8 @@ test('DOOM: counts values, shows a left-out value, and names the expected value'
   const id = await page.evaluate(async () => (await RunStore.all())[0].id);
 
   await page.goto('/replay.html?id=' + encodeURIComponent(id));
+  // The run is read before the player shows: seek only once it has.
+  await expect(page.locator('#player')).toBeVisible();
   await page.evaluate(() => PiReplay.seek(PiReplay.total));
   await expect(page.locator('#stat-correct')).toHaveText('2');
   await expect(page.locator('#stat-wrong')).toHaveText('1');
@@ -178,6 +180,7 @@ test('DOOM: a run recorded before engine 2 still plays, counted by value', async
     ],
   }));
   await page.goto('/replay.html?id=doom-v1');
+  await expect(page.locator('#player')).toBeVisible();
   await page.evaluate(() => PiReplay.seek(PiReplay.total));
   await expect(page.locator('#stat-correct')).toHaveText('2');
   await expect(page.locator('#stat-wrong')).toHaveText('—');
@@ -193,7 +196,41 @@ test('a run continued in practice names both modes, and a run not ended says so'
   await page.evaluate(() => PiRecorder.flush());
   const id = await page.evaluate(async () => (await RunStore.all())[0].id);
   await page.goto('/replay.html?id=' + encodeURIComponent(id));
-  await expect(page.locator('#run-what')).toHaveText('π (pi) · Hardcore, then Practice');
-  await expect(page).toHaveTitle('Replay: π (pi), Hardcore, then Practice · Pi Checker');
+  await expect(page.locator('#run-what')).toHaveText('π (pi) · Hardcore → Practice');
+  await expect(page).toHaveTitle('Replay: π (pi), Hardcore → Practice · Pi Checker');
   await expect(page.locator('#run-when')).toContainText('· In progress');
+});
+
+test('a run with several skips before its first digit names the digit its typing started at', async ({ page }) => {
+  // As runs were recorded before a run began at its first digit: seqOffset
+  // at the first skip, each later skip an "o" event.
+  await page.goto('/replay.html');
+  await page.evaluate(() => RunStore.put({
+    id: 'skips', v: 1, engine: 2, client: 'test', startedAt: Date.now(), endedAt: Date.now(), tz: 0,
+    seq: 'pi', seqOffset: 1, mode: 'practice', settings: {}, end: 'restart',
+    summary: { typed: 2, correct: 2, wrong: 0, fixed: 0, missed: 0, skipped: 0, reached: 7, bestStreak: 2, activeMs: 1000 },
+    timeline: [
+      [300, 'o', 2], [600, 'o', 5], [1000, '+', '2', 'c', 5], [1400, '+', '6', 'c', 6], [1500, 'e', 'restart'],
+    ],
+  }));
+  await page.goto('/replay.html?id=skips');
+  await expect(page.locator('#run-what')).toHaveText('π (pi) from digit 6 · Practice');
+  await page.evaluate(() => PiReplay.seek(PiReplay.total));
+  await expect(page.locator('#stat-skipped')).toHaveText('5');
+});
+
+test('a DOOM run that went on in practice: the mode names stay apart, and a wrong value ends it', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await page.locator('#settings-toggle').click();
+  await page.locator('#sequence').selectOption('doom');
+  await page.locator('#settings-close').click();
+  await page.keyboard.type('0,9'); // 8 goes second: Nightmare ends
+  await page.locator('#continue-btn').click();
+  await page.evaluate(() => PiRecorder.flush());
+  const id = await page.evaluate(async () => (await RunStore.all())[0].id);
+  await page.goto('/replay.html?id=' + encodeURIComponent(id));
+  await expect(page.locator('#run-what')).toHaveText('DOOM rndtable · Nightmare → Hey, not too rough');
+  await page.evaluate(() => PiReplay.seek(PiReplay.total));
+  await expect(page.locator('#stat-wrong')).toHaveText('1');
 });

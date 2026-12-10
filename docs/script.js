@@ -932,8 +932,11 @@ function attemptModeChange(newMode) {
   if (state.mode === 'sprint' && state.gameLocked && !state.sprintEnded && newMode === 'practice') {
     const ok = confirm('Your sprint session will end. Continue in practice mode?');
     if (!ok) return false;
-    state.gameLocked = false;
   }
+
+  // The run goes on in the new mode: record.js takes the figures for the
+  // part played so far before anything changes.
+  if (window.PiRecorder) PiRecorder.beforeModeChange(newMode);
 
   if (state.mode === 'sprint' && newMode !== 'sprint') {
     if (state.sprintEnded && state.startTime !== null) {
@@ -1406,6 +1409,13 @@ function practiceResume() {
 }
 
 function continueInPractice() {
+  const ended = (state.mode === 'sprint' && state.sprintEnded) ||
+    (state.mode === 'bullet' && state.bulletGameOver) ||
+    (state.mode === 'hardcore' && state.hardcoreFailed);
+  if (!ended) return;
+  // record.js takes the figures for the part played so far before anything
+  // changes (see attemptModeChange).
+  if (window.PiRecorder) PiRecorder.beforeModeChange('practice');
   if (state.mode === 'sprint' && state.sprintEnded) {
     if (state.startTime !== null) {
       state.startTime = performance.now() - state.sprintFrozenAt * 1000;
@@ -1418,13 +1428,11 @@ function continueInPractice() {
     }
     state.bulletGameOver = false;
     state.bulletEndReason = null;
-  } else if (state.mode === 'hardcore' && state.hardcoreFailed) {
+  } else {
     if (state.startTime !== null) {
       state.startTime = performance.now() - state.hardcoreFrozenAt * 1000;
     }
     state.hardcoreFailed = false;
-  } else {
-    return;
   }
   state.mode = 'practice';
   const radio = document.querySelector('input[name="mode"][value="practice"]');
@@ -2040,8 +2048,9 @@ function computeByteStatuses(def) {
 
   // Resolve the current value (tokenEntries/token at byteIdx) into a bucket and
   // its final colour, and return the target byte it resolved against. Used when
-  // a separator commits a value and for a saturated/skipped trailing value.
-  function resolveValue() {
+  // a separator commits a value, for a saturated/skipped trailing value, and
+  // (with lookAhead false) for the value that ends a hardcore run.
+  function resolveValue(lookAhead = true) {
     if (tokenEntries.length === 0) return byteIdx;
     const allSkipped = tokenEntries.every(e => e.skipped);
     let target = byteIdx;
@@ -2050,7 +2059,7 @@ function computeByteStatuses(def) {
     // Missed: a typed value that doesn't match this byte but exactly matches
     // the NEXT one — the user skipped a single value. Insert it as missed and
     // score this value against the byte it actually matched.
-    if (!allSkipped && !full && byteIdx + 1 <= lastByte) {
+    if (lookAhead && !allSkipped && !full && byteIdx + 1 <= lastByte) {
       const next = repsFor(byteIdx + 1);
       if (next && (token === next.dec || token === next.oct)) {
         missedValues++;
@@ -2086,6 +2095,8 @@ function computeByteStatuses(def) {
     return target;
   }
 
+  // Whether the trailing value can no longer be completed correctly.
+  let diverged = false;
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     // Fields the shared render/backspace bookkeeping may read.
@@ -2113,6 +2124,7 @@ function computeByteStatuses(def) {
         byteIdx = target + 1; // skip past a missed byte if one was inserted
         token = '';
         tokenEntries = [];
+        diverged = false;
       }
       e.status = 'correct';
       e.expected = null;
@@ -2123,6 +2135,7 @@ function computeByteStatuses(def) {
       for (const te of tokenEntries) te.expected = reps ? reps.dec : null;
       const isPrefix = !!reps && (reps.dec.startsWith(token) || reps.oct.startsWith(token));
       const isFull = !!reps && (token === reps.dec || token === reps.oct);
+      diverged = !isPrefix;
       if (isFull && saturated(token)) paint('correct'); // confirmed correct → green
       else if (isPrefix) paint('pending');              // could still be correct → grey
       else paint('wrong');                              // diverged → red
@@ -2133,6 +2146,12 @@ function computeByteStatuses(def) {
   if (tokenEntries.length > 0 &&
       (saturated(token) || tokenEntries.every(e => e.skipped))) {
     byteIdx = resolveValue(); // a missed insert shifts the value's own index
+  } else if (tokenEntries.length > 0 && diverged && state.mode === 'hardcore') {
+    // Hardcore (Nightmare): a value that can't be completed correctly ends
+    // the run (checkHardcoreFail), and no separator will follow it, so it is
+    // scored now: wrong, at its own position. It is never taken as a value
+    // typed after a left-out one, since the run has already ended.
+    byteIdx = resolveValue(false);
   }
   state.doomScore = {
     correct: correctValues, wrong: wrongValues,
@@ -3211,7 +3230,10 @@ document.getElementById('history-link').addEventListener('click', (e) => {
   const href = 'stats.html#' + encodeURIComponent(state.sequenceId);
   e.preventDefault();
   const flushed = window.PiRecorder ? PiRecorder.flush() : Promise.resolve();
-  flushed.finally(() => { location.href = href; });
+  // A storage problem can't keep the page from changing: History opens after
+  // at most a second.
+  const giveUp = new Promise(resolve => setTimeout(resolve, 1000));
+  Promise.race([flushed, giveUp]).finally(() => { location.href = href; });
 });
 
 function toggleCompTimer() {

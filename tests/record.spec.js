@@ -58,7 +58,7 @@ test('practice: erasing, checking and the run closing on restart', async ({ page
   expect(run.closed).toBe(true);
   const kinds = run.timeline.map(ev => ev[1]).join('');
   // The third digit makes the first one check (at most 2 unchecked by default).
-  expect(kinds).toBe('++=+-+==');
+  expect(kinds).toBe('++=+-+==e');
   expect(run.timeline.find(ev => ev[1] === '-')[2]).toBe(2);
   expect(run.summary).toMatchObject({ correct: 3, wrong: 0, reached: 3 });
 });
@@ -116,7 +116,7 @@ test('DOOM: positions, furthest value and streak count values, not characters', 
   await setSequence(page, 'doom');
   await page.keyboard.type('0 8 109 ');
   const run = await flushedRun(page);
-  expect(run.engine).toBe(2);
+  expect(run.engine).toBe(3);
   expect(run.summary).toMatchObject({ correct: 3, wrong: 0, reached: 3, bestStreak: 3, typed: 3 });
   // Separators have no position; a value's characters share its index.
   expect(finalEntries(run).map(e => e[2])).toEqual([0, null, 1, null, 2, 2, 2, null]);
@@ -273,4 +273,72 @@ test('the sequence data of a run is the data it is scored against once the long 
   await typeDigits(page, '1');
   const run = await flushedRun(page);
   expect(run.seqData.len).toBe(len);
+});
+
+test('skips before the first digit set the starting point; the run starts in the mode it was typed in', async ({ page }) => {
+  // Hardcore (the default): skip three digits, then turn Practice on and type.
+  for (let i = 0; i < 3; i++) await page.keyboard.press('v');
+  await setPractice(page);
+  await typeDigits(page, '5926535897');
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.closed)).toEqual([true]);
+  const [run] = await storedRuns(page);
+  expect(run.seqOffset).toBe(3);
+  expect(run.mode).toBe('practice');
+  expect(run.modes).toEqual(['practice']);
+  expect(run.modeSummary).toBeUndefined();
+  expect(run.summary).toMatchObject({ correct: 10, reached: 13 });
+  // The timeline starts at the first digit, with no mode change or skip in it
+  // (its time can be a few ms above 0 when the machine is busy).
+  const kinds = run.timeline.map(ev => ev[1]);
+  expect(kinds[0]).toBe('+');
+  expect(run.timeline[0][0]).toBeLessThan(100);
+  expect(kinds.filter(k => k === 'm' || k === 'o')).toEqual([]);
+});
+
+test('DOOM Nightmare: the value that ends the run counts as wrong, at its position', async ({ page }) => {
+  await setSequence(page, 'doom'); // hardcore, called Nightmare
+  await page.keyboard.type('0,8,109,9'); // 220 goes at rndtable[3]
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.end)).toEqual(['failed']);
+  let [run] = await storedRuns(page);
+  expect(run.summary).toMatchObject({ typed: 4, correct: 3, wrong: 1, missed: 0, reached: 3 });
+  expect(run.timeline.filter(ev => ev[1] === '+').at(-1).slice(1)).toEqual(['+', '9', 'w', 3]);
+
+  // 8 is the value after 0, but a run that has ended can't count it as one
+  // typed after a left-out value: it is wrong where 0 goes.
+  await page.locator('#reset-btn').click();
+  await page.keyboard.type('8');
+  await expect.poll(async () => (await storedRuns(page)).filter(r => !r.closed).map(r => r.end)).toEqual(['failed']);
+  run = (await storedRuns(page)).find(r => !r.closed);
+  expect(run.summary).toMatchObject({ typed: 1, correct: 0, wrong: 1, missed: 0, reached: 0 });
+  expect(run.timeline.find(ev => ev[1] === '+').slice(1)).toEqual(['+', '8', 'w', 0]);
+});
+
+test('a sprint continued in practice: the sprint part is the same whatever the practice checking setting', async ({ page }) => {
+  page.on('dialog', d => d.accept()); // "Your sprint session will end. Continue in practice mode?"
+  const parts = [];
+  for (const delayed of ['0', '1']) {
+    await page.evaluate(v => { localStorage.clear(); localStorage.setItem('pi-delayed-checking', v); }, delayed);
+    await page.evaluate(() => new Promise((res, rej) => {
+      const req = indexedDB.deleteDatabase('pi-checker');
+      req.onsuccess = res; req.onerror = rej; req.onblocked = res;
+    })).catch(() => {});
+    await page.reload();
+    await page.evaluate(() => PiRecorder.ready);
+    await page.evaluate(async () => { for (const r of await RunStore.summaries()) await RunStore.delete(r.id); });
+    await page.locator('#settings-toggle').click();
+    await page.locator('.mode-selector .mode-option:has(input[value="sprint"])').click();
+    await page.locator('#settings-close').click();
+    await typeDigits(page, '14159'); // all five wait to be checked
+    await page.locator('#settings-toggle').click();
+    await page.locator('.mode-selector .mode-option:has(input[value="practice"])').click();
+    await page.locator('#settings-close').click();
+    const run = await flushedRun(page);
+    const kinds = run.timeline.map(ev => ev[1]).join('');
+    const { activeMs, ...counts } = run.modeSummary;
+    parts.push({ counts, beforeChange: kinds.slice(0, kinds.indexOf('m')) });
+  }
+  expect(parts[0].counts).toMatchObject({ typed: 5, correct: 0, reached: 0 });
+  expect(parts[1]).toEqual(parts[0]);
+  expect(parts[0].beforeChange).toBe('+++++');
 });

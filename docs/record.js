@@ -2,8 +2,10 @@
 // timeline of what the display showed (each digit as it was added, checked,
 // changed or erased). The format is in pi-checker-android/DESIGN.md.
 //
-// script.js calls PiRecorder.observe() at the start of every render() and
-// PiRecorder.beforeClear() at the start of clearSession(). Everything else
+// script.js calls PiRecorder.observe() at the start of every render(),
+// PiRecorder.beforeClear() at the start of clearSession(), and
+// PiRecorder.beforeModeChange() just before a run goes on in another mode
+// (Continue in practice, or the Practice switch). Everything else
 // is read from the game's own state (state, SEQUENCES, STORAGE_KEYS,
 // countStats, runElapsedSeconds), so the game itself does not change.
 'use strict';
@@ -14,7 +16,9 @@ window.PiRecorder = (() => {
   //   1: first version.
   //   2: DOOM positions, reached, bestStreak and typed count values, not
   //      characters; separators have no position; missed values are recorded.
-  const ENGINE = 2;
+  //   3: DOOM in hardcore (Nightmare) scores the value that ends the run as
+  //      wrong, at its position (engine 2 left it unscored, with wrong 0).
+  const ENGINE = 3;
   // The run in progress is written to the store after this many timeline
   // events, so little is lost if the app is closed without warning.
   const SAVE_EVERY = 50;
@@ -295,9 +299,22 @@ window.PiRecorder = (() => {
     });
   }
 
+  // The run goes on in mode `to`: the summary so far is the starting mode's
+  // part (History counts it towards that mode's bests), and an "m" event
+  // marks where the new mode's part starts.
+  function changeMode(to) {
+    if (!run.modeSummary) run.modeSummary = summarize(run);
+    push(['m', to]);
+    lastMode = to;
+    run.modes.push(to);
+  }
+
   function observe() {
+    // A run starts with its first entry (typed, pasted or skipped). A
+    // skip-ahead before it only moves the starting point (state.seqOffset),
+    // which the run takes as its seqOffset when it begins.
     if (!run) {
-      if (state.entries.length === 0 && state.seqOffset === 0) return;
+      if (state.entries.length === 0) return;
       begin();
     }
     const es = state.entries;
@@ -338,23 +355,19 @@ window.PiRecorder = (() => {
       run.seqData = seqData(run.seq);
     }
 
+    // The starting point moves after the run began only when the display
+    // is empty again with the clock not started (a paste undone, then a
+    // skip-ahead).
     if (state.seqOffset !== lastOffset) {
       push(['o', state.seqOffset]);
       lastOffset = state.seqOffset;
     }
-    if (state.mode !== lastMode) {
-      // The figures for the part played in the starting mode, which the
-      // History page counts towards that mode's bests. The entries and the
-      // clock are still as they were at the change.
-      if (!run.modeSummary) run.modeSummary = summarize(run);
-      push(['m', state.mode]);
-      lastMode = state.mode;
-      run.modes.push(state.mode);
-      // Carried on after the end, in practice: not ended any more.
-      if (!endState()) {
-        run.end = null;
-        run.endedAt = null;
-      }
+    // A mode change that didn't go through beforeModeChange.
+    if (state.mode !== lastMode) changeMode(state.mode);
+    // Carried on after the end, in practice: not ended any more.
+    if (run.end && !endState()) {
+      run.end = null;
+      run.endedAt = null;
     }
     if (state.mode === 'bullet' && state.bulletBudget !== lastBudget) {
       if (lastBudget !== null) push(['$', state.bulletBudget]);
@@ -374,6 +387,18 @@ window.PiRecorder = (() => {
     if (unsaved >= SAVE_EVERY) save();
   }
 
+  // script.js calls this when the run in progress is about to go on in mode
+  // `to`, before it changes anything. The figures for the part played so
+  // far are taken here, before the new mode's checking settings apply (with
+  // instant checking, digits waiting to be checked would be checked at once
+  // and counted for the old mode). The "m" event goes before any change the
+  // new mode makes to the entries.
+  function beforeModeChange(to) {
+    if (!run) return;
+    observe();
+    if (to !== lastMode) changeMode(to);
+  }
+
   // Closes the run in progress: the session is being cleared.
   function beforeClear() {
     if (!run) return;
@@ -385,6 +410,9 @@ window.PiRecorder = (() => {
       if (stored && window.RunStore) RunStore.delete(finished.id);
       return;
     }
+    // Ended by the clear itself (Restart, a new sequence or mode): the "e"
+    // event gives the replay its end, at the time of the clear.
+    if (!endState()) finished.timeline.push([stamp(), 'e', 'restart']);
     finished.end = endState() || 'restart';
     if (!finished.endedAt) finished.endedAt = Date.now();
     finished.closed = true;
@@ -430,6 +458,7 @@ window.PiRecorder = (() => {
   return {
     observe,
     beforeClear,
+    beforeModeChange,
     ready,
     current: () => run,
     flush: save,
