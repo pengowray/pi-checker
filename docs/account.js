@@ -23,12 +23,16 @@
       return `${RunInfo.num(s.unsent)} ${s.unsent === 1 ? 'run' : 'runs'} not backed up yet. ${s.error}.`;
     }
     if (!s.lastSyncAt) return 'Checking the server…';
-    const at = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' }).format(new Date(s.lastSyncAt));
+    const when = new Date(s.lastSyncAt);
+    const today = when.toDateString() === new Date().toDateString();
+    const at = new Intl.DateTimeFormat(undefined, today
+      ? { hour: '2-digit', minute: '2-digit' }
+      : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(when);
     if (s.unsent) return `${RunInfo.num(s.unsent)} ${s.unsent === 1 ? 'run' : 'runs'} not backed up yet. Last sync ${at}.`;
     return `All runs backed up. Last sync ${at}.`;
   }
 
-  async function act(fn) {
+  async function act(what, fn) {
     if (busy) return;
     busy = true;
     message = '';
@@ -36,7 +40,7 @@
     try {
       message = (await fn()) || '';
     } catch (e) {
-      message = e.code === 'cancelled' ? '' : `Couldn't do that: ${e.message}`;
+      message = e.code === 'cancelled' ? '' : `Couldn't ${what}: ${e.message}`;
     }
     busy = false;
     render();
@@ -49,7 +53,7 @@
     if (!user) {
       parts.push(el('p', { className: 'section-note', textContent: 'Sign in to back up your runs and see them on your other devices.' }));
       const btn = el('button', { type: 'button', className: 'btn primary', textContent: 'Sign in with Google', disabled: busy });
-      btn.addEventListener('click', () => act(async () => {
+      btn.addEventListener('click', () => act('sign in', async () => {
         let result;
         if (PiNative.available) {
           result = await PiAccount.signIn();
@@ -68,14 +72,14 @@
       parts.push(el('p', { className: 'section-note', textContent: syncLine() }));
       const row = el('div', { className: 'account-actions' });
       const syncBtn = el('button', { type: 'button', className: 'btn', textContent: 'Sync now', disabled: busy });
-      syncBtn.addEventListener('click', () => act(async () => { await PiSync.syncNow(); return ''; }));
+      syncBtn.addEventListener('click', () => act('sync', async () => { await PiSync.syncNow(); return ''; }));
       const out = el('button', { type: 'button', className: 'link-btn', textContent: 'Sign out', disabled: busy });
-      out.addEventListener('click', () => act(async () => { await PiAccount.signOut(); return 'Signed out. Your runs stay on this device.'; }));
+      out.addEventListener('click', () => act('sign out', async () => { await PiAccount.signOut(); return 'Signed out. Sign in again to see the runs in your account.'; }));
       const del = el('button', { type: 'button', className: 'link-btn danger', textContent: 'Delete account…', disabled: busy });
       del.addEventListener('click', () => {
-        const ok = confirm(`Delete the account ${user.email} and every run saved to it, from the server and from this device? This can't be undone.`);
+        const ok = confirm(`Delete account ${user.email}? This deletes the account and all its runs from the server and from this device. This can't be undone.`);
         if (!ok) return;
-        act(async () => { await PiAccount.deleteAccount(); return 'Account deleted.'; });
+        act('delete the account', async () => { await PiAccount.deleteAccount(); return 'Account deleted.'; });
       });
       row.append(syncBtn, out, del);
       parts.push(row);

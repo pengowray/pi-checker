@@ -135,7 +135,8 @@
       else seqId = allRuns.reduce((a, b) => (b.startedAt > a.startedAt ? b : a)).seq;
     }
     els.seq.replaceChildren(...ids.map(id => {
-      const o = new Option(`${RunInfo.seqName(id)} (${RunInfo.num(counts.get(id))})`, id);
+      const n = counts.get(id);
+      const o = new Option(`${RunInfo.seqName(id)}: ${RunInfo.num(n)} ${n === 1 ? 'run' : 'runs'}`, id);
       o.selected = id === seqId;
       return o;
     }));
@@ -155,7 +156,12 @@
       input.checked = m === mode;
       input.addEventListener('change', () => { mode = m; runsShown = RUNS_PAGE; renderContent(); });
       const span = document.createElement('span');
-      span.textContent = (m === 'all' ? 'All' : RunInfo.modeName(seqId, m)) + ' ' + modeCounts[m];
+      span.textContent = (m === 'all' ? 'All' : RunInfo.modeName(seqId, m)) + ' ';
+      const count = document.createElement('small');
+      count.className = 'filter-count num';
+      count.textContent = RunInfo.num(modeCounts[m]);
+      span.append(count);
+      label.title = `${RunInfo.num(modeCounts[m])} ${modeCounts[m] === 1 ? 'run' : 'runs'}`;
       label.append(input, span);
       return label;
     }));
@@ -210,8 +216,7 @@
       const a = document.createElement('a');
       a.className = 'best-run';
       a.href = 'replay.html?id=' + encodeURIComponent(run.id);
-      a.textContent = `${RunInfo.modeName(run.seq, run.mode)}, ${RunInfo.dateText(run)}`;
-      a.title = 'Replay this run';
+      a.textContent = `Replay: ${RunInfo.modeName(run.seq, run.mode)}, ${RunInfo.dateText(run)}`;
       div.append(a);
     }
     return div;
@@ -223,9 +228,9 @@
     const fast = best(runs, r => RunInfo.speed(r));
     const totalMs = runs.reduce((a, r) => a + (r.summary.activeMs || 0), 0);
     els.tiles.replaceChildren(
-      tile('Furthest digit', far && RunInfo.num(far.v), far ? '' : 'none correct yet', far && far.r),
-      tile('Longest streak', streak && RunInfo.num(streak.v), streak ? 'in a row' : 'none correct yet', streak && streak.r),
-      tile('Fastest', fast && Math.round(fast.v), fast ? 'digits/min' : 'no run long enough', fast && fast.r),
+      tile('Furthest digit', far && RunInfo.num(far.v), far ? '' : 'No correct digits yet', far && far.r),
+      tile('Longest streak', streak && RunInfo.num(streak.v), streak ? 'correct in a row' : 'No correct digits yet', streak && streak.r),
+      tile('Fastest', fast && Math.round(fast.v), fast ? 'correct digits/min' : 'No run with 10 or more correct digits yet', fast && fast.r),
       tile('Time played', RunInfo.duration(totalMs), '', null, `${RunInfo.num(runs.length)} ${runs.length === 1 ? 'run' : 'runs'}`),
     );
   }
@@ -235,12 +240,12 @@
     const s = r.summary;
     const speed = RunInfo.speed(r);
     return [
-      `<b>${RunInfo.dateText(r)} ${RunInfo.timeText(r)}</b>`,
-      `${RunInfo.modeName(r.seq, r.mode)}, ended by ${(END_LABEL[r.end] || r.end || '').toLowerCase()}`,
+      `<b>Started ${RunInfo.dateText(r)} ${RunInfo.timeText(r)}</b>`,
+      `${RunInfo.modeName(r.seq, r.mode)}. Ended: ${(END_LABEL[r.end] || r.end || '').toLowerCase()}`,
       `Furthest digit: ${RunInfo.num(s.reached)}`,
       `Correct: ${RunInfo.num(s.correct)}, wrong: ${RunInfo.num(s.wrong)}`,
-      `Time: ${RunInfo.clock(s.activeMs)}` + (speed ? `, ${Math.round(speed)} digits/min` : ''),
-      '<i>Click to replay</i>',
+      `Time: ${RunInfo.clock(s.activeMs)}` + (speed ? `, ${Math.round(speed)} correct digits/min` : ''),
+      TOUCH ? '<i>Tap again to replay</i>' : '<i>Click to replay</i>',
     ].join('<br>');
   }
 
@@ -265,10 +270,18 @@
     };
   }
 
+  // On a touch screen the first tap on a run shows its tooltip, and a second
+  // tap on the same run opens its replay. With a mouse, hover shows the
+  // tooltip and a click opens the replay.
+  const TOUCH = window.matchMedia && matchMedia('(hover: none)').matches;
+  let lastTapped = null;
   function onRunClick(c) {
     c.off('click');
     c.on('click', p => {
-      if (p.data && p.data.run) location.href = 'replay.html?id=' + encodeURIComponent(p.data.run.id);
+      const run = p.data && p.data.run;
+      if (!run) return;
+      if (TOUCH && lastTapped !== run.id) { lastTapped = run.id; return; }
+      location.href = 'replay.html?id=' + encodeURIComponent(run.id);
     });
   }
 
@@ -321,7 +334,7 @@
       series: modeSeries(t, withSpeed, r => RunInfo.speed(r)),
       graphic: withSpeed.length ? [] : [{
         type: 'text', left: 'center', top: 'middle',
-        style: { text: 'No run long enough yet', fill: t.ink2, fontStyle: 'italic', fontSize: 14 },
+        style: { text: 'No run with 10 or more correct digits yet', fill: t.ink2, fontStyle: 'italic', fontSize: 14 },
       }],
     }, true);
     onRunClick(c);
@@ -436,9 +449,10 @@
     const labels = rows.map(r => r.pos + 1);
     const tip = p => {
       const r = rows[p.dataIndex];
-      const lines = [`<b>Digit ${RunInfo.num(r.pos + 1)}</b>` + (r.digit ? ` (${r.digit})` : '')];
+      const name = `digit ${RunInfo.num(r.pos + 1)}`;
+      const lines = [`<b>Digit ${RunInfo.num(r.pos + 1)}</b>` + (r.digit ? `: ${r.digit}` : '')];
       lines.push(`Wrong in ${r.wrong} of ${r.reached} ${r.reached === 1 ? 'run' : 'runs'} that got this far`);
-      if (r.pause != null) lines.push(`Median pause before it: ${(r.pause / 1000).toFixed(1)} s`);
+      if (r.pause != null) lines.push(`Median pause before ${name}: ${(r.pause / 1000).toFixed(1)} s`);
       return lines.join('<br>');
     };
     const zoomEnd = rows.length > 200 ? Math.round(200 / rows.length * 100) : 100;
@@ -448,8 +462,8 @@
       tooltip: { ...baseOptions(t).tooltip, trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: ps => tip(ps[0]) },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       title: [
-        { text: 'Runs with a wrong digit here', left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
-        { text: 'Median pause before typing it (seconds)', left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
+        { text: 'Runs with a wrong digit at each position', left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
+        { text: 'Median pause before each digit (seconds)', left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
       ],
       grid: [
         { left: 8, right: 16, top: 28, height: '32%', containLabel: true },
@@ -518,7 +532,7 @@
     els.runsBody.replaceChildren(...rows);
     const rest = newest.length - runsShown;
     els.runsMore.hidden = rest <= 0;
-    els.runsMore.textContent = `Show all (${RunInfo.num(newest.length)})`;
+    els.runsMore.textContent = `Show all ${RunInfo.num(newest.length)} runs`;
   }
 
   els.runsMore.addEventListener('click', () => {
@@ -540,7 +554,9 @@
 
   function render() {
     if (!allRuns.length) {
-      showEmpty('No runs saved on this device yet. Runs are saved here as you play.');
+      showEmpty(owner()
+        ? 'No runs in your account yet. Play a run to see it here.'
+        : 'No runs saved on this device yet. Play a run to see it here.');
       return;
     }
     els.empty.hidden = true;

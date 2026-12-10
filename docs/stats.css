@@ -80,3 +80,4 @@ a.best-run { color: var(--accent); }
   .runs-table .wide { display: none; }
   .runs-table th { white-space: normal; }
 }
+.filter-count { color: inherit; opacity: 0.75; font-size: 0.8em; }

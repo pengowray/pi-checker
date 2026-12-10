@@ -34,7 +34,10 @@
         <span class="filter-label">Sequence</span>
         <select id="seq-filter" class="setting-select"></select>
       </label>
-      <div class="mode-selector" id="mode-filter" role="radiogroup" aria-label="Mode"></div>
+      <div class="filter">
+        <span class="filter-label">Mode</span>
+        <div class="mode-selector" id="mode-filter" role="radiogroup" aria-label="Mode"></div>
+      </div>
     </div>
 
     <p class="empty-note" id="empty" hidden></p>
@@ -57,7 +60,7 @@
       </section>
 
       <section class="page-section">
-        <h2>Days practised</h2>
+        <h2>Days played</h2>
         <div class="chart chart-calendar" id="chart-days" role="img"></div>
       </section>
 
@@ -78,7 +81,7 @@
                 <th class="n wide">Correct</th>
                 <th class="n wide">Wrong</th>
                 <th class="n">Time</th>
-                <th class="wide">Ended by</th>
+                <th class="wide">Ended</th>
                 <th><span class="visually-hidden">Replay</span></th>
               </tr>
             </thead>

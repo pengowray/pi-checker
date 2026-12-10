@@ -11,10 +11,10 @@ window.RunInfo = (() => {
   const END_LABEL = {
     failed: 'Wrong digit',
     timeout: 'Time ran out',
-    stopped: 'Stop button',
-    complete: 'Sequence finished',
-    restart: 'Restart',
-    left: 'Closed app',
+    stopped: 'Stopped',
+    complete: 'Finished',
+    restart: 'Restarted',
+    left: 'App closed',
   };
 
   function seqName(id) {
