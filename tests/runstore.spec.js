@@ -302,6 +302,7 @@ test('while an older page blocks the upgrade, every call fails at once, Replay s
     req.onerror = () => reject(req.error);
   }));
   const blocked = 'An older version of Pi Checker is open in another tab. Close that tab, then reload this page.';
+  const noAnswer = "The browser's storage didn't respond within 5 seconds. If Pi Checker is open in another tab, close that tab, then reload this page.";
 
   await page.goto('/replay.html?id=some-run');
   await expect(page.locator('#missing-text')).toHaveText("Can't open saved runs.");
@@ -320,10 +321,31 @@ test('while an older page blocks the upgrade, every call fails at once, Replay s
   await page.locator('#history-link').click();
   await expect(page).toHaveURL(/stats\.html#pi$/, { timeout: 3000 });
   // History's own request waits behind the game page's (kept for Back), and
-  // gets no "blocked" event: it is given up after 5 s.
-  await expect(page.locator('#empty')).toHaveText("Couldn't read the runs on this device: " + blocked, { timeout: 8000 });
+  // gets no "blocked" event: it is given up after 5 s, with a message that
+  // doesn't claim to know why.
+  await expect(page.locator('#empty')).toHaveText("Couldn't read the runs on this device: " + noAnswer, { timeout: 8000 });
 
   // Once the older page lets go, the database opens.
   await old.evaluate(() => window.oldDb.close());
   await expect.poll(() => page.evaluate(() => RunStore.summaries().then(() => 'opened', e => e.message))).toBe('opened');
+});
+
+test('an open request with no answer for 5 s: the message gives tab advice only outside the app', async ({ page, context }) => {
+  // indexedDB.open answers nothing, as when it waits behind a blocked request
+  // or the device is slow.
+  const silent = () => { IDBFactory.prototype.open = function () { return {}; }; };
+  await page.addInitScript(silent);
+  await page.goto('/replay.html?id=some-run');
+  await expect(page.locator('#missing-detail')).toHaveText(
+    "The browser's storage didn't respond within 5 seconds. If Pi Checker is open in another tab, close that tab, then reload this page.",
+    { timeout: 8000 });
+  await expect(page.locator('#missing-text')).toHaveText("Can't open saved runs.");
+
+  // In the Android app (PiNative.available), which has no tabs.
+  const app = await context.newPage();
+  await app.addInitScript(silent);
+  await app.addInitScript(() => { window.PiApp = { postMessage() {} }; });
+  await app.goto('/replay.html?id=some-run');
+  await expect(app.locator('#missing-detail')).toHaveText(
+    "The app's storage didn't respond within 5 seconds. Close the app and open it again.", { timeout: 8000 });
 });

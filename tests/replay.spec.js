@@ -234,3 +234,41 @@ test('a DOOM run that went on in practice: the mode names stay apart, and a wron
   await page.evaluate(() => PiReplay.seek(PiReplay.total));
   await expect(page.locator('#stat-wrong')).toHaveText('1');
 });
+
+test('DOOM skips in Nightmare, then Practice: Replay names the one mode the values were typed in', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await page.locator('#settings-toggle').click();
+  await page.locator('#sequence').selectOption('doom');
+  await page.locator('#settings-close').click();
+  await page.keyboard.press('v');
+  await page.keyboard.press('v');
+  await page.locator('#practice-switch').check();
+  await page.locator('#practice-switch').evaluate(el => el.blur());
+  await page.keyboard.type('109,220,222,');
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await page.evaluate(() => RunStore.all())).map(r => r.closed)).toEqual([true]);
+  const id = await page.evaluate(async () => (await RunStore.all())[0].id);
+  await page.goto('/replay.html?id=' + encodeURIComponent(id));
+  await expect(page.locator('#run-what')).toHaveText('DOOM rndtable · Hey, not too rough');
+});
+
+test('a stored run whose first mode has only skipped entries is named by the mode after the change', async ({ page }) => {
+  // As recorded before a skip stopped splitting a run: two skipped values
+  // in Nightmare, then Practice, then typing.
+  await page.goto('/replay.html');
+  const zero = { typed: 0, correct: 0, wrong: 0, fixed: 0, missed: 0, skipped: 2, reached: 0, bestStreak: 0, activeMs: 0 };
+  await page.evaluate((zero) => RunStore.put({
+    id: 'skipped-first', v: 1, engine: 3, client: 'test', startedAt: Date.now(), endedAt: Date.now(), tz: 0,
+    seq: 'doom', seqOffset: 0, mode: 'hardcore', modes: ['hardcore', 'practice'], settings: {}, end: 'restart',
+    modeSummary: zero,
+    summary: { ...zero, typed: 1, correct: 1, reached: 3, bestStreak: 1, activeMs: 1000 },
+    timeline: [
+      [0, '+', '0', 'cs', 0], [0, '+', ' ', 'cs', null], [0, '+', '8', 'cs', 1], [0, '+', ' ', 'cs', null],
+      [800, 'm', 'practice'],
+      [1000, '+', '1', 'c', 2], [1100, '+', '0', 'c', 2], [1200, '+', '9', 'c', 2], [1300, 'e', 'restart'],
+    ],
+  }), zero);
+  await page.goto('/replay.html?id=skipped-first');
+  await expect(page.locator('#run-what')).toHaveText('DOOM rndtable · Hey, not too rough');
+});

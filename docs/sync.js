@@ -222,7 +222,7 @@ window.PiAccount = (() => {
 })();
 
 window.PiSync = (() => {
-  const LOCAL_FIELDS = ['owner', 'closed', 'savedAt', 'syncedAt', 'syncError'];
+  const LOCAL_FIELDS = ['owner', 'closed', 'savedAt', 'syncedAt', 'syncError', 'syncRefusal'];
   // After a 429 the sync waits for the server's Retry-After (1 to MAX_WAIT_S
   // seconds) and sends the same request again, at most MAX_RETRIES times in a
   // row. There is no limit per sync: a first sync of thousands of runs goes
@@ -237,8 +237,8 @@ window.PiSync = (() => {
   // user signed in now, and are cleared when the user changes.
   //   unsent: finished runs not on the server yet, which a later sync sends.
   //   refused: runs the server won't take (they have syncError), as
-  //     [{reason, count}], the most common reason first. Not sent again,
-  //     and not counted in unsent.
+  //     [{reason, status, limit, max, count}] (see notSent), the most common
+  //     reason first. Not sent again, and not counted in unsent.
   //   full: {limit, max} when that sync stopped sending runs because the
   //     account reached the server's limit on the number of runs (limit
   //     'runs', max a count) or on stored bytes ('bytes', max in bytes; null
@@ -327,6 +327,7 @@ window.PiSync = (() => {
         if (r.owner !== ctx.uid || !(r.syncedAt || r.syncError)) return undefined;
         r.syncedAt = null;
         delete r.syncError;
+        delete r.syncRefusal;
         return r;
       });
       localStorage.removeItem(cursorKey(ctx.uid));
@@ -363,8 +364,10 @@ window.PiSync = (() => {
         if (e.status === 409 || e.status === 400 || e.status === 413) {
           // The server will never take this version of the run (a 413
           // without "runs" or "bytes" is a run over the size limit). It stays
-          // here, with the server's reason.
+          // here, with the server's reason, and the status, limit and max
+          // the Account section writes its own line from.
           r.syncError = e.message;
+          r.syncRefusal = { status: e.status, limit: e.limit, max: e.max };
           await RunStore.put(r);
         } else if (e.status === 410) {
           // Deleted from the account on another device.
@@ -410,18 +413,22 @@ window.PiSync = (() => {
   }
 
   // This user's finished runs not on the server: {unsent, refused}, as in
-  // status.
+  // status. Refused runs are counted per reason: the server's message and
+  // the refusal's status, limit and max (null for runs refused before
+  // syncRefusal was kept).
   async function notSent(uid) {
     const runs = await RunStore.summaries();
     let unsent = 0;
     const reasons = new Map();
     for (const r of runs) {
       if (r.owner !== uid || !r.closed || r.syncedAt) continue;
-      if (r.syncError) reasons.set(r.syncError, (reasons.get(r.syncError) || 0) + 1);
-      else unsent += 1;
+      if (!r.syncError) { unsent += 1; continue; }
+      const { status = null, limit = null, max = null } = r.syncRefusal || {};
+      const key = JSON.stringify([r.syncError, status, limit, max]);
+      if (!reasons.has(key)) reasons.set(key, { reason: r.syncError, status, limit, max, count: 0 });
+      reasons.get(key).count += 1;
     }
-    const refused = [...reasons].map(([reason, count]) => ({ reason, count }))
-      .sort((a, b) => b.count - a.count);
+    const refused = [...reasons.values()].sort((a, b) => b.count - a.count);
     return { unsent, refused };
   }
 

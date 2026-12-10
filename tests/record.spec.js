@@ -342,3 +342,102 @@ test('a sprint continued in practice: the sprint part is the same whatever the p
   expect(parts[1]).toEqual(parts[0]);
   expect(parts[0].beforeChange).toBe('+++++');
 });
+
+// A paste as the browser sends it (Ctrl+V).
+async function paste(page, text) {
+  await page.evaluate((text) => {
+    const data = new DataTransfer();
+    data.setData('text', text);
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+
+// The run's mode is the one its first typed entry was made in: skipped and
+// pasted entries before the mode change don't split the run.
+async function expectOneModeRun(page, mode) {
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.closed)).toEqual([true]);
+  const [run] = await storedRuns(page);
+  expect(run.mode).toBe(mode);
+  expect(run.modes).toEqual([mode]);
+  expect(run.modeSummary).toBeUndefined();
+  expect(run.timeline.map(ev => ev[1])).not.toContain('m');
+  return run;
+}
+
+test('DOOM: skips in Nightmare, then Practice, then typing: one practice run', async ({ page }) => {
+  await setSequence(page, 'doom'); // hardcore, called Nightmare; V adds skipped values
+  for (let i = 0; i < 3; i++) await page.keyboard.press('v');
+  await setPractice(page);
+  await page.keyboard.type('220,222,241,149,107,');
+  const run = await expectOneModeRun(page, 'practice');
+  expect(run.summary).toMatchObject({ typed: 5, correct: 5, skipped: 3, reached: 8 });
+});
+
+test('a paste in Hardcore, then Practice, then typing: one practice run', async ({ page }) => {
+  await paste(page, '14159');
+  await setPractice(page);
+  await typeDigits(page, '2653589793');
+  const run = await expectOneModeRun(page, 'practice');
+  expect(run.summary).toMatchObject({ typed: 10, correct: 10, reached: 15 });
+});
+
+test('a sprint digit typed and erased, then Practice: one practice run', async ({ page }) => {
+  page.on('dialog', d => d.accept()); // "Your sprint session will end. Continue in practice mode?"
+  await page.locator('#settings-toggle').click();
+  await page.locator('.mode-selector .mode-option:has(input[value="sprint"])').click();
+  await page.locator('#settings-close').click();
+  await typeDigits(page, '1');
+  await page.keyboard.press('Backspace');
+  await page.locator('#settings-toggle').click();
+  await page.locator('.mode-selector .mode-option:has(input[value="practice"])').click();
+  await page.locator('#settings-close').click();
+  await typeDigits(page, '14');
+  await expectOneModeRun(page, 'practice');
+});
+
+test('Restart while a practice run is paused: the run ends at the pause', async ({ page }) => {
+  await setPractice(page);
+  await typeDigits(page, '14159265');
+  await page.locator('#stop-btn').click();
+  await page.waitForTimeout(1500);
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.closed)).toEqual([true]);
+  const [run] = await storedRuns(page);
+  const end = run.timeline.at(-1);
+  expect(end[1]).toBe('e');
+  // Replay's length (the time of the 'e') is History's Time (activeMs), not
+  // the time of the Restart 1.5 s later.
+  expect(Math.abs(end[0] - run.summary.activeMs)).toBeLessThan(400);
+});
+
+test('Restart while paused after erasing a digit: times still only go forward', async ({ page }) => {
+  await setPractice(page);
+  await typeDigits(page, '14159');
+  await page.locator('#stop-btn').click();
+  await page.waitForTimeout(500);
+  await page.keyboard.press('Backspace'); // erases without ending the pause
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.closed)).toEqual([true]);
+  const [run] = await storedRuns(page);
+  const times = run.timeline.map(ev => ev[0]);
+  expect([...times].sort((a, b) => a - b)).toEqual(times);
+  expect(run.timeline.map(ev => ev[1]).join('')).toMatch(/-e$/);
+});
+
+test('a wrong paste ends Hardcore, then Continue in practice: one practice run that Replay plays to its end', async ({ page }) => {
+  await paste(page, '14158'); // the last digit is wrong: Hardcore ends
+  await expect(page.locator('#continue-btn')).toBeVisible();
+  await page.locator('#continue-btn').click();
+  await page.keyboard.press('Backspace');
+  await typeDigits(page, '926');
+  const run = await expectOneModeRun(page, 'practice');
+  expect(run.end).toBe('restart');
+  expect(run.timeline.map(ev => ev[1]).join('')).toMatch(/^\+{5}e.*e$/);
+  await page.goto('/replay.html?id=' + encodeURIComponent(run.id));
+  await expect(page.locator('#run-what')).toHaveText('π (pi) · Practice');
+  // The third digit typed is still waiting to be checked at the Restart.
+  await page.evaluate(() => PiReplay.seek(PiReplay.total));
+  await expect(page.locator('#stat-correct')).toHaveText('2');
+  await expect(page.locator('#stat-skipped')).toHaveText('4');
+});

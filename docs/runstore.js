@@ -15,12 +15,15 @@
 //   savedAt   wall clock ms of the last write
 //   syncedAt  wall clock ms the server confirmed it, or null
 //   syncError text of the last refusal from the server, or absent
+//   syncRefusal {status, limit, max} of that refusal, or absent (runs
+//             refused before it was kept have syncError only)
 //
 // Every call returns a promise that settles when its transaction does: it
 // rejects when the transaction fails or is aborted, so no caller waits forever.
 // While an older page in another tab blocks the upgrade to this version,
-// every call rejects at once with an Error whose code is 'blocked'; so does
-// a call whose request to open the database gets no answer for OPEN_WAIT_MS.
+// every call rejects at once with an Error whose code is 'blocked'. When the
+// request to open the database gets no answer for OPEN_WAIT_MS, every call
+// rejects at once with code 'timeout' until that request settles.
 'use strict';
 
 window.RunStore = (() => {
@@ -30,15 +33,24 @@ window.RunStore = (() => {
   const RUNS = 'runs';
   const SUMMARIES = 'summaries';
   // A request to open the database that has had no answer for this long (no
-  // upgrade, no "blocked" event) is waiting behind another page's request
-  // that is blocked: in Chrome, a page kept for Back (the back/forward
-  // cache) keeps its request open. It is treated as blocked.
+  // upgrade, no "blocked" event) fails. It may be waiting behind another
+  // page's request that is blocked (in Chrome, a page kept for Back, in the
+  // back/forward cache, keeps its request open), or the device may be slow:
+  // the message names neither as the cause.
   const OPEN_WAIT_MS = 5000;
   const BLOCKED_TEXT = 'An older version of Pi Checker is open in another tab. Close that tab, then reload this page.';
+  // The Android app has no tabs. app-bridge.js loads after this file, so
+  // PiNative is read when the message is needed.
+  function timeoutText() {
+    return window.PiNative && PiNative.available
+      ? "The app's storage didn't respond within 5 seconds. Close the app and open it again."
+      : "The browser's storage didn't respond within 5 seconds. If Pi Checker is open in another tab, close that tab, then reload this page.";
+  }
   let dbPromise = null;
-  // The error of an open request that is blocked (see onblocked), until that
-  // request settles. A new request made meanwhile would wait behind it, with
-  // no "blocked" event of its own, so calls fail with this one instead.
+  // The error of an open request that is blocked (see onblocked) or has had
+  // no answer for OPEN_WAIT_MS, until that request settles. A new request
+  // made meanwhile would wait behind it, with no "blocked" event of its
+  // own, so calls fail with this one instead.
   let blockedError = null;
 
   // The run without its timeline.
@@ -80,14 +92,15 @@ window.RunStore = (() => {
       }
       let blocked = false;
       // Another tab has the database open with an older version of this page,
-      // which doesn't close it on request.
-      const block = () => {
+      // which doesn't close it on request (code 'blocked'), or the request
+      // has had no answer for OPEN_WAIT_MS (code 'timeout').
+      const block = (code, text) => {
         if (blocked) return;
         blocked = true;
-        blockedError = Object.assign(new Error(BLOCKED_TEXT), { code: 'blocked' });
+        blockedError = Object.assign(new Error(text), { code });
         reject(blockedError);
       };
-      const waiting = setTimeout(block, OPEN_WAIT_MS);
+      const waiting = setTimeout(() => block('timeout', timeoutText()), OPEN_WAIT_MS);
       req.onupgradeneeded = () => {
         clearTimeout(waiting);
         upgrade(req.result, req.transaction);
@@ -118,7 +131,9 @@ window.RunStore = (() => {
       };
       req.onblocked = () => {
         clearTimeout(waiting);
-        block();
+        // After the timeout, later calls fail with the cause known now.
+        if (blocked) blockedError = Object.assign(new Error(BLOCKED_TEXT), { code: 'blocked' });
+        else block('blocked', BLOCKED_TEXT);
       };
     });
     dbPromise = p;

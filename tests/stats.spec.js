@@ -113,6 +113,9 @@ test('a hardcore run continued in practice counts only its hardcore part under H
   await expect(furthest).toHaveText('10');
   const row = page.locator('#runs-table tbody tr').first();
   await expect(row.locator('td').nth(1)).toHaveText('Hardcore → Practice');
+  // toHaveText reads a no-break space as a space. The one after the arrow
+  // keeps it with the next mode when the cell wraps.
+  expect(await row.locator('td').nth(1).evaluate(el => el.textContent)).toBe('Hardcore →\u00a0Practice');
   await expect(row.locator('td').nth(6)).toHaveText('Restarted');
 
   await openPositions(page);
@@ -281,7 +284,7 @@ test('the empty speed chart rewraps its message after a resize', async ({ page }
   await expect.poll(async () => { const m = await message(); return m.width === m.chart - 40 && m.chart > 800; }).toBe(true);
 });
 
-test('mistakes by digit for DOOM: one row per value, and the pause before each value', async ({ page }) => {
+test('mistakes by position for DOOM: one row per value, and the pause before each value', async ({ page }) => {
   await page.goto('/stats.html');
   const summary = { typed: 3, correct: 3, wrong: 0, fixed: 0, missed: 0, skipped: 0, reached: 3, bestStreak: 3, activeMs: 7000 };
   await putRuns(page, [
@@ -301,7 +304,7 @@ test('mistakes by digit for DOOM: one row per value, and the pause before each v
   ]);
   await page.reload();
   await page.locator('#positions-section').scrollIntoViewIfNeeded();
-  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /each of 3 values/);
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /each of 3 positions/);
   const got = await page.evaluate(() => {
     const o = echarts.getInstanceByDom(document.getElementById('chart-positions')).getOption();
     return { labels: o.xAxis[0].data, pauses: o.series[1].data, title: o.title[1].text };
@@ -309,19 +312,20 @@ test('mistakes by digit for DOOM: one row per value, and the pause before each v
   // Numbered from 1, as the Furthest value tile counts them.
   expect(got.labels).toEqual(['1', '2', '3']);
   expect(got.pauses).toEqual([null, 2000, 2500]);
-  expect(got.title).toBe('Median pause before each value (seconds)');
+  expect(got.title).toBe('Median pause before each position (seconds)');
   // The run recorded by engine 1 is left out, and the note says so.
   await expect(page.locator('#positions-section .section-note')).toHaveText(
     'Based on 1 of 2 runs. 1 run recorded by an older version of Pi Checker is left out.');
-  // DOOM's headings count values.
-  await expect(page.locator('#positions-heading')).toHaveText('Mistakes and pauses by value');
+  // DOOM's headings count values; the positions chart names its x-axis
+  // "position", since DOOM's values are numbers too.
+  await expect(page.locator('#positions-heading')).toHaveText('Mistakes and pauses by position');
   await expect(page.locator('#progress-heading')).toHaveText('Furthest value in each run');
   await expect(page.locator('#furthest-heading')).toHaveText('Furthest value');
   await expect(page.locator('.best-tile .stat-label').first()).toHaveText('Furthest value');
   await expect(page.locator('.best-tile').nth(2)).toContainText('No run of at least 10 seconds and 10 correct values yet');
 });
 
-test('DOOM tooltips name each value by number and by its name in the C source, gaps included', async ({ page }) => {
+test('DOOM tooltips name each position by number and by its name in the C source, gaps included', async ({ page }) => {
   await page.goto('/stats.html');
   const summary = { typed: 4, correct: 4, wrong: 0, fixed: 0, missed: 0, skipped: 0, reached: 9, bestStreak: 2, activeMs: 7000 };
   const v = (t, ch, pos) => [t, '+', ch, 'c', pos];
@@ -334,7 +338,7 @@ test('DOOM tooltips name each value by number and by its name in the C source, g
   })]);
   await page.reload();
   await page.locator('#positions-section').scrollIntoViewIfNeeded();
-  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /values/);
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /positions/);
   const tips = await page.evaluate(() => {
     const c = echarts.getInstanceByDom(document.getElementById('chart-positions'));
     const labels = c.getOption().xAxis[0].data;
@@ -342,9 +346,10 @@ test('DOOM tooltips name each value by number and by its name in the C source, g
     return { labels, tips: labels.map((_, i) => fmt([{ dataIndex: i }])) };
   });
   expect(tips.labels).toEqual(['1', '2', '…', '4', '…', '9']);
-  expect(tips.tips[2]).toBe('No run typed value 3 (rndtable[2])');
-  expect(tips.tips[3]).toContain('<b>Value 4 (rndtable[3])</b>: 220');
-  expect(tips.tips[4]).toBe('No run typed values 5 to 8 (rndtable[4] to rndtable[7])');
+  expect(tips.tips[2]).toBe('No run typed the value at position 3 (rndtable[2])');
+  expect(tips.tips[3]).toContain('<b>Position 4 (rndtable[3])</b>: 220');
+  expect(tips.tips[3]).toContain('Median pause before position 4 (rndtable[3]): 0.1 s');
+  expect(tips.tips[4]).toBe('No run typed the values at positions 5 to 8 (rndtable[4] to rndtable[7])');
 });
 
 test('the positions chart\'s loading spinner goes when a filter already read is shown', async ({ page }) => {
@@ -385,7 +390,7 @@ test('DOOM Nightmare: the value that ended the run is a mistake in the chart and
   const row = page.locator('#runs-table tbody tr').first();
   await expect(row.locator('td').nth(4)).toHaveText('1');
   await page.locator('#positions-section').scrollIntoViewIfNeeded();
-  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /values/);
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /positions/);
   expect((await positionsOption(page)).wrong).toEqual([0, 0, 0, 1]);
 });
 
@@ -426,9 +431,59 @@ test('DOOM Nightmare continued in practice: the Nightmare part keeps the value t
   await page.locator('#history-link').click();
   await expect(page.locator('#runs-heading')).toHaveText('Runs (1)');
   await page.locator('#positions-section').scrollIntoViewIfNeeded();
-  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /values/);
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /positions/);
   expect((await positionsOption(page)).wrong).toEqual([0, 1, 0]);
   await page.evaluate(() => document.querySelector('#mode-filter input[value="hardcore"]').click());
   await expect.poll(async () => (await positionsOption(page)).wrong).toEqual([0, 1]);
   await expect(page.locator('#runs-table tbody td').nth(1)).toHaveText('Nightmare → Hey, not too rough');
+});
+
+test('a stored run whose first mode has only skipped entries: its typing counts in the mode after the change', async ({ page }) => {
+  // As recorded before a skip stopped splitting a run: three skipped values
+  // in Nightmare, then Practice, then five values typed.
+  await page.goto('/stats.html');
+  const zero = { typed: 0, correct: 0, wrong: 0, fixed: 0, missed: 0, skipped: 3, reached: 0, bestStreak: 0, activeMs: 0 };
+  const skip = (ch, pos) => [0, '+', ch, 'cs', pos];
+  const typed = [];
+  let t = 1000;
+  for (const [value, pos] of [['220', 3], ['222', 4], ['241', 5], ['149', 6], ['107', 7]]) {
+    for (const ch of value) typed.push([t += 300, '+', ch, 'c', pos]);
+    typed.push([t += 100, '+', ' ', 'c', null]);
+  }
+  await putRuns(page, [makeRun({
+    seq: 'doom', engine: 3, mode: 'hardcore', modes: ['hardcore', 'practice'], modeSummary: zero,
+    summary: { ...zero, typed: 5, correct: 5, reached: 8, bestStreak: 5, activeMs: 6000 },
+    timeline: [skip('0', 0), skip(' ', null), skip('8', 1), skip(' ', null), skip('1', 2), skip('0', 2), skip('9', 2), skip(' ', null),
+      [800, 'm', 'practice'], ...typed],
+  })]);
+  await page.reload();
+  await expect(page.locator('#mode-filter label')).toHaveText(['All 1', 'Hey, not too rough 1']);
+  await page.evaluate(() => document.querySelector('#mode-filter input[value="practice"]').click());
+  await page.locator('#positions-section').scrollIntoViewIfNeeded();
+  await expect(page.locator('#chart-positions')).toHaveAttribute('aria-label', /each of 5 positions/);
+  expect((await positionsOption(page)).labels).toEqual(['4', '5', '6', '7', '8']);
+});
+
+test('the two plots of the positions chart put each position at the same x', async ({ page }) => {
+  await page.goto('/stats.html');
+  // The upper y-axis labels are whole numbers ("1"), the lower ones seconds
+  // ("0.5"), which are wider.
+  const timeline = typedTimeline('14159');
+  timeline[2] = [1000, '+', '2', 'w', 2];
+  await putRuns(page, [makeRun({ timeline })]);
+  await page.reload();
+  await openPositions(page);
+  const xs = () => page.evaluate(() => {
+    const c = echarts.getInstanceByDom(document.getElementById('chart-positions'));
+    return [0, 1].map(i => c.convertToPixel({ xAxisIndex: i }, '3'));
+  });
+  let [upper, lower] = await xs();
+  expect(Math.abs(upper - lower)).toBeLessThan(0.5);
+  // Still after the window is resized (the page redraws 150 ms after it).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() =>
+    echarts.getInstanceByDom(document.getElementById('chart-positions')).getWidth())).toBeLessThan(400);
+  await page.waitForTimeout(300);
+  [upper, lower] = await xs();
+  expect(Math.abs(upper - lower)).toBeLessThan(0.5);
 });

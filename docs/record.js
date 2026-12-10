@@ -42,6 +42,9 @@ window.PiRecorder = (() => {
   // What the timeline has said so far, per entry index.
   let chars = [], codes = [], poss = [], misses = [];
   let lastOffset = 0, lastMode = null, lastBudget = null, lastEnd = null;
+  // The run's time when practice was last paused (Stop), while it stays
+  // paused; null otherwise.
+  let pausedAt = null;
 
   function uuid() {
     if (crypto.randomUUID) return crypto.randomUUID();
@@ -254,6 +257,7 @@ window.PiRecorder = (() => {
     // penalty is already applied by the time the run begins.
     lastBudget = state.mode === 'bullet' ? state.bulletStartSeconds : null;
     lastEnd = null;
+    pausedAt = null;
   }
 
   // ms since the run's first event, including time the device slept.
@@ -302,10 +306,19 @@ window.PiRecorder = (() => {
   // The run goes on in mode `to`: the summary so far is the starting mode's
   // part (History counts it towards that mode's bests), and an "m" event
   // marks where the new mode's part starts.
+  // With nothing typed yet (only skipped or pasted entries on the display,
+  // so summary.typed is 0), the run is not split: it is played in `to` from
+  // its start, with no modeSummary and no "m".
   function changeMode(to) {
+    lastMode = to;
+    if (!run.modeSummary && summarize(run).typed === 0) {
+      run.mode = to;
+      run.modes = [to];
+      lastBudget = to === 'bullet' ? state.bulletBudget : null;
+      return;
+    }
     if (!run.modeSummary) run.modeSummary = summarize(run);
     push(['m', to]);
-    lastMode = to;
     run.modes.push(to);
   }
 
@@ -373,6 +386,11 @@ window.PiRecorder = (() => {
       if (lastBudget !== null) push(['$', state.bulletBudget]);
       lastBudget = state.bulletBudget;
     }
+    if (state.mode === 'practice' && state.practicePaused) {
+      if (pausedAt === null) pausedAt = stamp();
+    } else {
+      pausedAt = null;
+    }
     const end = endState();
     if (end !== lastEnd) {
       lastEnd = end;
@@ -411,8 +429,15 @@ window.PiRecorder = (() => {
       return;
     }
     // Ended by the clear itself (Restart, a new sequence or mode): the "e"
-    // event gives the replay its end, at the time of the clear.
-    if (!endState()) finished.timeline.push([stamp(), 'e', 'restart']);
+    // event gives the replay its end, at the time of the clear. A practice
+    // run paused with Stop ends at the pause, where its clock (activeMs)
+    // stopped; or at its last event, if Backspace or a check changed the
+    // display during the pause, so times still only go forward.
+    if (!endState()) {
+      const last = finished.timeline.length ? finished.timeline[finished.timeline.length - 1][0] : 0;
+      const at = pausedAt !== null && state.practicePaused ? Math.max(pausedAt, last) : stamp();
+      finished.timeline.push([at, 'e', 'restart']);
+    }
     finished.end = endState() || 'restart';
     if (!finished.endedAt) finished.endedAt = Date.now();
     finished.closed = true;

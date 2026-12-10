@@ -151,10 +151,12 @@
     render();
   }
 
-  // Runs recorded before a run began at its first entry (DESIGN.md, "Record")
-  // could change mode before anything was typed: a skip-ahead began the run.
-  // Such a run's first part has nothing typed (modeSummary.typed 0), and it
-  // counts as played in the mode it was typed in.
+  // Runs recorded before record.js stopped splitting a run at such a change
+  // (2026-12-11; DESIGN.md, "Record") could change mode before anything was
+  // typed: a skip-ahead, a skipped DOOM value or a paste began the run. Such a run's first part has nothing typed (modeSummary.typed
+  // 0), and it counts as played in the mode it was typed in. positionStats
+  // and Replay's runModes read the timeline the same way: typed means an
+  // added entry ("+") that wasn't skipped or pasted (no "s" in its state).
   function typedMode(r) {
     const first = r.modeSummary;
     if (!first || first.typed || !Array.isArray(r.modes) || r.modes.length < 2) return r;
@@ -199,6 +201,14 @@
   // whose runs are counted per value.
   function unit(n = 1) {
     return RunInfo.unit(seqId, n);
+  }
+
+  // The x-axis of the mistakes and pauses chart: "digit", or "position" for
+  // DOOM, whose values are numbers from 0 to 255 ("value 4" would read as
+  // the number 4).
+  function axisWord(n = 1) {
+    if (!RunInfo.isBytes(seqId)) return unit(n);
+    return n === 1 ? 'position' : 'positions';
   }
 
   // ---- Filters ----
@@ -539,10 +549,11 @@
         }
       };
       let lastAdd = null;
+      let typed = false;
       for (const ev of r.timeline || []) {
         const kind = ev[1];
-        // (An "m" before the first digit: see typedMode.)
-        if (kind === 'm' && opts.untilModeChange && lastAdd !== null) break;
+        // (An "m" before anything was typed: see typedMode.)
+        if (kind === 'm' && opts.untilModeChange && typed) break;
         if (kind === '-') {
           for (let i = ev[2]; i < entries.length; i++) settle(entries[i]);
           if (ev[2] < entries.length) entries.length = ev[2];
@@ -551,6 +562,7 @@
           const prev = entries[entries.length - 1];
           let gap = lastAdd === null ? null : ev[0] - lastAdd;
           lastAdd = ev[0];
+          if (!String(ev[3]).includes('s')) typed = true;
           // DOOM: the pause before a value, not between its digits.
           if (opts.bytes && prev && prev.char !== ' ') gap = null;
           entries.push({ char: ev[2], code: ev[3], pos: ev[4], missed: ev[5] || '', gap });
@@ -715,24 +727,28 @@
     els.positionsSection.hidden = false;
     // Positions are numbered from 1, as the tiles and the Runs table count
     // them: digit 1 is the first one after the integer part ("3." of π),
-    // value 1 is DOOM's first value. DOOM's tooltips also give the value's
-    // name in its C source, as the game's keypad hint does (value 1 is
-    // rndtable[0]).
+    // position 1 is DOOM's first value. DOOM's values are numbers too, so
+    // its x-axis is named "position", not "value"; its tooltips also give
+    // the value's name in its C source, as the game's keypad hint does
+    // (position 1 is rndtable[0]).
     const def = SEQUENCES[seqId];
     const bytes = !!(def && def.bytes);
     const index = pos => pos + 1;
     const cName = pos => (bytes && def.termRef ? def.termRef(pos + (def.firstTerm || 0)) : '');
-    const name = pos => `${unit()} ${RunInfo.num(index(pos))}` + (cName(pos) ? ` (${cName(pos)})` : '');
+    const name = pos => `${axisWord()} ${RunInfo.num(index(pos))}` + (cName(pos) ? ` (${cName(pos)})` : '');
     const title = pos => name(pos).replace(/^./, c => c.toUpperCase());
     const valueAt = r => (bytes ? (def.bytes[r.pos] === undefined ? '' : String(def.bytes[r.pos])) : r.digit);
     const labels = rows.map(r => (r.gap ? '…' : String(index(r.pos))));
+    // What no run typed: "digit 3", or "the value at position 3" (DOOM).
+    const untyped = (from, to) => {
+      const at = from === to ? RunInfo.num(index(from)) : `${RunInfo.num(index(from))} to ${RunInfo.num(index(to))}`;
+      const names = cName(from) ? ` (${from === to ? cName(from) : `${cName(from)} to ${cName(to)}`})` : '';
+      if (!bytes) return `${unit(from === to ? 1 : 2)} ${at}${names}`;
+      return `${from === to ? 'the value at position' : 'the values at positions'} ${at}${names}`;
+    };
     const tip = p => {
       const r = rows[p.dataIndex];
-      if (r.gap) {
-        if (r.from === r.to) return esc(`No run typed ${name(r.from)}`);
-        const names = cName(r.from) ? ` (${cName(r.from)} to ${cName(r.to)})` : '';
-        return esc(`No run typed ${unit(2)} ${RunInfo.num(index(r.from))} to ${RunInfo.num(index(r.to))}${names}`);
-      }
+      if (r.gap) return esc(`No run typed ${untyped(r.from, r.to)}`);
       const v = valueAt(r);
       const lines = [`<b>${esc(title(r.pos))}</b>` + (v ? `: ${esc(v)}` : '')];
       lines.push(esc(`Mistake in ${r.wrong} of ${r.reached} ${r.reached === 1 ? 'run' : 'runs'} that got this far`));
@@ -750,11 +766,11 @@
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       title: [
         { text: 'Runs with a mistake at each position', left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
-        { text: `Median pause before each ${unit()} (seconds)`, left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
+        { text: `Median pause before each ${axisWord()} (seconds)`, left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
       ],
       grid: [
-        { left: 8, right: 16, top: 28, height: '32%', containLabel: true },
-        { left: 8, right: 16, top: '58%', height: '28%', containLabel: true },
+        { left: GRID_LEFT, right: 16, top: 28, height: '32%', containLabel: true },
+        { left: GRID_LEFT, right: 16, top: '58%', height: '28%', containLabel: true },
       ],
       xAxis: [
         { type: 'category', gridIndex: 0, data: labels, ...axisStyle(t), splitLine: { show: false } },
@@ -776,10 +792,32 @@
           itemStyle: { color: t.accent, borderRadius: [4, 4, 0, 0] } },
       ],
     }, true);
+    alignGrids(c);
+    // Zooming changes the y-axes' ranges, and so their labels' widths.
+    c.off('datazoom');
+    c.on('datazoom', () => alignGrids(c));
     const worst = rows.reduce((a, b) => (!b.gap && b.wrong > a.wrong ? b : a), rows[0]);
     els.positions.setAttribute('aria-label', worst.wrong
-      ? `Mistakes and pauses at each of ${count} ${unit(2)}. Most mistakes at ${name(worst.pos)}: ${worst.wrong}.`
-      : `Pauses at each of ${count} ${unit(2)}. No mistakes.`);
+      ? `Mistakes and pauses at each of ${count} ${axisWord(2)}. Most mistakes at ${name(worst.pos)}: ${worst.wrong}.`
+      : `Pauses at each of ${count} ${axisWord(2)}. No mistakes.`);
+  }
+
+  // The positions chart's two plots share their x-axis, so position N must
+  // be at the same x in both. Each grid makes room for its own y-axis labels
+  // (containLabel), and those differ in width ("1" above, "0.3" below), so
+  // the grid with the narrower labels is moved right by the difference.
+  const GRID_LEFT = 8;
+  function alignGrids(c) {
+    const model = c.getModel && c.getModel();
+    const grids = model ? [0, 1].map(i => model.getComponent('grid', i)) : [];
+    // Not drawn, or showing an error message instead of the charts.
+    if (grids.length !== 2 || grids.some(g => !g || !g.coordinateSystem)) return;
+    const labelWidths = grids.map(g => g.coordinateSystem.getRect().x - g.get('left'));
+    const widest = Math.max(...labelWidths);
+    const lefts = labelWidths.map(w => GRID_LEFT + widest - w);
+    if (lefts.some((left, i) => Math.abs(left - grids[i].get('left')) > 0.5)) {
+      c.setOption({ grid: lefts.map(left => ({ left })) });
+    }
   }
 
   // ---- Runs table ----
@@ -835,7 +873,7 @@
   function renderHeadings() {
     els.progressHeading.textContent = `Furthest ${unit()} in each run`;
     els.speedNote.textContent = `Correct ${unit(2)} per minute. Runs under 10 seconds or with fewer than 10 correct ${unit(2)} are left out.`;
-    els.positionsHeading.textContent = `Mistakes and pauses by ${unit()}`;
+    els.positionsHeading.textContent = `Mistakes and pauses by ${axisWord()}`;
     els.furthestHeading.textContent = `Furthest ${unit()}`;
   }
 
@@ -874,6 +912,8 @@
       renderDays(t);
       for (const c of Object.values(charts)) c.resize();
       for (const name of ['progress', 'speed']) if (charts[name]) fitLegend(charts[name]);
+      // A new height can give the y-axes other labels.
+      if (charts.positions) alignGrids(charts.positions);
       if (speedEmpty) renderSpeed(t, filtered());
     }, 150);
   });

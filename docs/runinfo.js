@@ -64,9 +64,11 @@ window.RunInfo = (() => {
   }
 
   // "Hardcore", or "Hardcore → Practice". An arrow rather than ", then":
-  // DOOM's mode names have commas in them ("Hey, not too rough").
+  // DOOM's mode names have commas in them ("Hey, not too rough"). The space
+  // after the arrow doesn't break, so a narrow cell wraps before the arrow,
+  // never leaving it alone on a line or at the end of one.
   function modesText(seqId, modes) {
-    return modes.map(m => modeName(seqId, m)).join(' → ');
+    return modes.map(m => modeName(seqId, m)).join(' →\u00a0');
   }
 
   // 0:42, 12:05, 1:02:09

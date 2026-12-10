@@ -609,14 +609,16 @@
   }
 
   // Every mode the run was played in, from the timeline (runs recorded
-  // before run.modes existed have only the timeline). An "m" before the
-  // first digit (runs recorded before a run began at its first entry)
-  // replaces the starting mode: nothing was typed in it.
+  // before run.modes existed have only the timeline). An "m" before anything
+  // was typed replaces the starting mode, as History counts such a run
+  // (typedMode in stats.js): typed means an added entry ("+") that wasn't
+  // skipped or pasted (no "s" in its state). record.js no longer writes
+  // such an "m" (see changeMode there).
   function runModes() {
     const modes = [run.mode];
     let typed = false;
     for (const ev of tl) {
-      if (ev[1] === '+') typed = true;
+      if (ev[1] === '+' && !String(ev[3]).includes('s')) typed = true;
       else if (ev[1] === 'm' && !typed) modes[0] = ev[2];
       else if (ev[1] === 'm' && ev[2] !== modes[modes.length - 1]) modes.push(ev[2]);
     }
@@ -777,8 +779,9 @@
     }
     setup(r);
   }).catch((err) => {
-    // RunStore's own messages (code 'blocked') say what to do; anything else
-    // comes from the browser. (A DOMException's code is a number.)
+    // RunStore's own messages (code 'blocked' or 'timeout') say what to do;
+    // anything else comes from the browser. (A DOMException's code is a
+    // number.)
     const text = err && err.message ? err.message : String(err);
     const own = err && typeof err.code === 'string';
     showMissing("Can't open saved runs.", own ? text : 'Browser error: ' + text);

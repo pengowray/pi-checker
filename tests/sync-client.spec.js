@@ -353,7 +353,7 @@ test('a 413 for one run\'s size marks that run and sends the others', async ({ p
   const s = stubServer();
   const tooLarge = 'Run not saved to your account: it is larger than the 2 MB limit.';
   s.hooks.push(r => (r.method === 'PUT' && r.path === '/v1/runs/a-2'
-    ? { status: 413, body: { error: tooLarge, limit: 'size' } }
+    ? { status: 413, body: { error: tooLarge, limit: 'size', max: 2 * 1024 * 1024 } }
     : undefined));
   await routeServer(page, s);
   await open(page, baseURL, { runs: ['a-1', 'a-2', 'a-3'].map(id => localRun(id, 'user-a')), session: s.signIn('a@example.com') });
@@ -369,7 +369,8 @@ test('a 413 for one run\'s size marks that run and sends the others', async ({ p
   // Refused for good: not counted as waiting to be sent, and said apart.
   expect(got.status).toMatchObject({ full: null, error: null, unsent: 0, refused: [{ reason: tooLarge, count: 1 }] });
   await expect(accountLine(page)).toHaveText(/^Last sync .+\.$/);
-  await expect(page.locator('#account-section .sync-refused')).toHaveText(`1 run can't be backed up. ${tooLarge}`);
+  await expect(page.locator('#account-section .sync-refused')).toHaveText(
+    "1 run can't be backed up: it is larger than the 2 MB limit for one run. It stays on this device.");
 
   // The next sync doesn't send it again; a new epoch (a restored server) does.
   await page.locator('#account-section button', { hasText: 'Sync now' }).click();
@@ -382,6 +383,41 @@ test('a 413 for one run\'s size marks that run and sends the others', async ({ p
   expect(s.puts().filter(id => id === 'a-2').length).toBe(2);
   expect((await local(page, 'user-a')).status).toMatchObject({ unsent: 0, refused: [] });
   await expect(accountLine(page)).toContainText('All runs backed up.');
+});
+
+test('runs the server refused: one line per reason, written from the refusal, with the count', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const tooLarge = 'Run not saved to your account: it is larger than the 2 MB limit.';
+  const conflict = 'Sync conflict: your account already has a run with the same ID but different content.';
+  const badVersion = '"v" is missing or is not 1. This server stores runs in format 1 only.';
+  const answers = {
+    'a-1': { status: 413, body: { error: tooLarge, limit: 'size', max: 2 * 1024 * 1024 } },
+    'a-2': { status: 413, body: { error: tooLarge, limit: 'size', max: 2 * 1024 * 1024 } },
+    'a-3': { status: 409, body: { error: conflict } },
+    'a-4': { status: 400, body: { error: badVersion } },
+    'a-5': { status: 413, body: { error: tooLarge, limit: 'size' } },
+  };
+  s.hooks.push(r => (r.method === 'PUT' ? answers[r.path.replace('/v1/runs/', '')] : undefined));
+  await routeServer(page, s);
+  // a-6 was refused by an earlier version of this app, which kept only the
+  // server's message.
+  const runs = ['a-1', 'a-2', 'a-3', 'a-4', 'a-5'].map(id => localRun(id, 'user-a'));
+  runs.push(localRun('a-6', 'user-a', { syncError: conflict }));
+  await open(page, baseURL, { runs, session: s.signIn('a@example.com') });
+  await settled(page);
+
+  expect(s.puts()).toEqual(['a-1', 'a-2', 'a-3', 'a-4', 'a-5']);
+  await expect(page.locator('#account-section .sync-refused')).toHaveText([
+    "2 runs can't be backed up: each is larger than the 2 MB limit for one run. They stay on this device.",
+    "1 run can't be backed up: your account already has a different version of it. It stays on this device.",
+    `${badVersion} (1 run, kept on this device)`,
+    "1 run can't be backed up: it is larger than the size limit for one run. It stays on this device.",
+    `${conflict} (1 run, kept on this device)`,
+  ]);
+  // What the device keeps is not sent with the run.
+  const kept = await page.evaluate(() => RunStore.get('a-1'));
+  expect(kept.syncRefusal).toEqual({ status: 413, limit: 'size', max: 2 * 1024 * 1024 });
+  expect(Object.keys(await page.evaluate(r => PiSync.serverRecord(r), kept))).not.toContain('syncRefusal');
 });
 
 test('a failed sync with every run sent says only that it failed, and why', async ({ page, baseURL }) => {
