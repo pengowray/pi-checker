@@ -171,7 +171,7 @@
     }
     const json = !!e.body && typeof e.body === 'object';
     if (e.status === 401) return 'Google rejected the sign-in. Try again.';
-    if (e.status === 403) return "Your Google Account email isn't verified. Verify it in Google Account settings, then try again.";
+    if (e.status === 403) return "Your Google Account email isn't verified. Verify it with Google, then try again.";
     // The server's sign-in limit (per network address). The server sends
     // Retry-After, in seconds; a 429 without it comes from elsewhere (a
     // proxy), whose wait is unknown.

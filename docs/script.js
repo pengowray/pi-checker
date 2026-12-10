@@ -233,7 +233,7 @@ const motionModeInputs = document.querySelectorAll('input[name="motion-mode"]');
 const motionHint = document.getElementById('motion-hint');
 // One description per motion level — only the selected level's hint is shown.
 const MOTION_HINTS = {
-  zen: 'Greyscale, minimal interface. Counters only shown on pause or game over (Esc to exit).',
+  zen: 'Greyscale, minimal interface. Counters only shown when paused or when the run ends (Esc to exit).',
   low: 'Solid cursor, no animated indicators. Timer hidden in practice.',
   medium: 'Subtle check button, last-digit indicator on check.',
   high: 'Blinking cursor and per-digit auto-fill animation.',

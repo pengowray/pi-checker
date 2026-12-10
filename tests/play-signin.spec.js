@@ -635,7 +635,7 @@ const BUTTON_FAILURES = [
   { name: 'the app answers not-signed-in', app: { buttonAnswer: { ...NOT_SIGNED_IN, detail: 'SIGN_IN_REQUIRED' } }, posts: 0, reason: PLAY_NOT_SIGNED_IN },
   { name: 'the app answers with a code this page doesn\'t know', app: { buttonAnswer: { error: 'Unknown method', code: 'unknown-method' } }, posts: 0, reason: 'Unexpected error (unknown-method).' },
   { name: 'the server answers 401', server: { status: 401, body: { error: 'Play Games sign-in failed: Google refused the sign-in code. Sign in again.' } }, posts: 1, reason: 'Google rejected the sign-in. Try again.' },
-  { name: 'the server answers 403', server: { status: 403, body: { error: 'Email address not verified.' } }, posts: 1, reason: 'Your Google Account email isn\'t verified. Verify it in Google Account settings, then try again.' },
+  { name: 'the server answers 403', server: { status: 403, body: { error: 'Email address not verified.' } }, posts: 1, reason: 'Your Google Account email isn\'t verified. Verify it with Google, then try again.' },
   { name: 'the server answers 429 with Retry-After: 7', server: { status: 429, body: { error: 'Too many requests. Try again in 7 seconds.' }, headers: { 'Retry-After': '7' } }, posts: 1, reason: RATE_LIMITED + 'Try again in 7 seconds.' },
   { name: 'the server answers 429 with Retry-After: 1', server: { status: 429, body: { error: 'Too many requests. Try again in 1 seconds.' }, headers: { 'Retry-After': '1' } }, posts: 1, reason: RATE_LIMITED + 'Try again in 1 second.' },
   { name: 'the server answers 429 with Retry-After: 0', server: { status: 429, body: { error: 'Too many requests.' }, headers: { 'Retry-After': '0' } }, posts: 1, reason: RATE_LIMITED + 'Try again in 1 second.' },
