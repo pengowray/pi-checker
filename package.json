@@ -26,6 +26,7 @@
   "homepage": "https://github.com/pengowray/pi-checker#readme",
   "devDependencies": {
     "@playwright/test": "^1.60.0",
+    "echarts": "^6.1.0",
     "http-server": "^14.1.1"
   }
 }

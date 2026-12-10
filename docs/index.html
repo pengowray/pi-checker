@@ -37,7 +37,7 @@
   </script>
   <!-- ?v= cache-buster: bump on every deploy so the CDN/browser can't serve a
        stale script.css/js for up to 10 min after a push. -->
-  <link rel="stylesheet" href="style.css?v=17">
+  <link rel="stylesheet" href="style.css?v=18">
 </head>
 <body>
   <header>
@@ -46,6 +46,10 @@
       <p class="subtitle" id="subtitle">How many digits can you remember today?</p>
     </div>
     <div class="header-actions">
+      <!-- The History page: bests, charts, and replays of earlier runs. -->
+      <a id="history-link" class="header-link" href="stats.html" aria-label="History" title="History">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+      </a>
       <button id="settings-toggle" aria-label="Settings" title="Settings">&#x2699;</button>
       <button id="theme-toggle" aria-label="Toggle theme" title="Toggle theme">&#x1F319;</button>
     </div>
@@ -462,6 +466,8 @@
   <script src="sequence-defs.js?v=5"></script>
   <script src="script.js?v=28"></script>
   <script src="runstore.js?v=1"></script>
+  <script src="app-bridge.js?v=1"></script>
+  <script src="sync.js?v=1"></script>
   <script src="record.js?v=1"></script>
 </body>
 </html>

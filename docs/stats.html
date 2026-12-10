@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1a1a1a">
+  <title>History · Pi Checker</title>
+  <script>
+    // The game's theme, set before the stylesheet loads (as index.html does).
+    (function() {
+      try {
+        var t = localStorage.getItem('pi-theme');
+        if (t !== 'light' && t !== 'dark') {
+          t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+        }
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) { /* storage unavailable */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css?v=18">
+  <link rel="stylesheet" href="pages.css?v=1">
+  <link rel="stylesheet" href="stats.css?v=1">
+</head>
+<body class="page">
+  <header>
+    <div class="header-titles">
+      <h1>History</h1>
+    </div>
+    <a class="back-link" id="back-link" href="index.html">&larr; &pi; Checker</a>
+  </header>
+  <main>
+    <div class="filters" id="filters" hidden>
+      <label class="filter">
+        <span class="filter-label">Sequence</span>
+        <select id="seq-filter" class="setting-select"></select>
+      </label>
+      <div class="mode-selector" id="mode-filter" role="radiogroup" aria-label="Mode"></div>
+    </div>
+
+    <p class="empty-note" id="empty" hidden></p>
+
+    <div id="content" hidden>
+      <section class="page-section">
+        <h2>Bests</h2>
+        <div class="best-tiles" id="best-tiles"></div>
+      </section>
+
+      <section class="page-section">
+        <h2>Furthest digit in each run</h2>
+        <div class="chart" id="chart-progress" role="img"></div>
+      </section>
+
+      <section class="page-section">
+        <h2>Speed in each run</h2>
+        <p class="section-note">Correct digits per minute. Runs under 10 seconds or with fewer than 10 correct digits are left out.</p>
+        <div class="chart" id="chart-speed" role="img"></div>
+      </section>
+
+      <section class="page-section">
+        <h2>Days practised</h2>
+        <div class="chart chart-calendar" id="chart-days" role="img"></div>
+      </section>
+
+      <section class="page-section" id="positions-section">
+        <h2>Mistakes and pauses by digit</h2>
+        <div class="chart chart-tall" id="chart-positions" role="img"></div>
+      </section>
+
+      <section class="page-section">
+        <h2 id="runs-heading">Runs</h2>
+        <div class="table-wrap">
+          <table class="runs-table" id="runs-table">
+            <thead>
+              <tr>
+                <th>Started</th>
+                <th>Mode</th>
+                <th class="n">Furthest digit</th>
+                <th class="n">Correct</th>
+                <th class="n">Wrong</th>
+                <th class="n">Time</th>
+                <th>Ended by</th>
+                <th><span class="visually-hidden">Replay</span></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <button type="button" class="link-btn" id="runs-more" hidden></button>
+      </section>
+    </div>
+
+    <section class="page-section" id="account-section" hidden></section>
+  </main>
+
+  <script src="vendor/echarts-6.1.0.min.js"></script>
+  <script src="sequences.js?v=14"></script>
+  <script src="radix.js?v=1"></script>
+  <script src="sequence-defs.js?v=5"></script>
+  <script src="runstore.js?v=1"></script>
+  <script src="runinfo.js?v=1"></script>
+  <script src="app-bridge.js?v=1"></script>
+  <script src="sync.js?v=1"></script>
+  <script src="stats.js?v=1"></script>
+  <script src="account.js?v=1"></script>
+</body>
+</html>

@@ -122,6 +122,20 @@ header h1 {
 
 .header-actions button:hover { background: var(--key-hover); }
 
+/* The History link sits with the header's buttons and looks like them. */
+.header-actions .header-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--key-bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  padding: 0.4rem 0.7rem;
+  border-radius: 8px;
+  min-width: 2.4rem;
+}
+.header-actions .header-link:hover { background: var(--key-hover); }
+
 main {
   max-width: 540px;
   width: 100%;

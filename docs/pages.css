@@ -1,0 +1,92 @@
+/* Shared by the History page (stats.html) and the Replay page (replay.html).
+   Loaded after style.css, whose colour tokens, header and digit styles these
+   pages reuse. */
+
+/* The game fits one screen and never scrolls; these pages scroll. */
+body.page {
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow: auto;
+  display: block;
+}
+
+body.page main {
+  max-width: 960px;
+  display: block;
+  padding: 1rem;
+}
+
+/* "← π Checker" in the header: back to the game. A link, styled like the
+   header's buttons so it reads as a control. */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--fg);
+  text-decoration: none;
+  background: var(--key-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.4rem 0.7rem;
+  font-size: 0.9rem;
+  min-height: 2.2rem;
+}
+.back-link:hover { background: var(--key-hover); }
+
+.page-section { margin: 0 0 1.75rem; }
+.page-section > h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0 0 0.6rem;
+}
+.section-note {
+  margin: -0.3rem 0 0.6rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+/* Plain buttons: the same look as the game's Restart button. .primary is
+   the one filled button a panel may have. */
+.btn {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  padding: 0.5rem 1rem;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-family: inherit;
+  box-shadow: var(--shadow);
+  min-height: 2.25rem;
+}
+.btn:hover { background: var(--key-hover); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 500; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.danger { color: var(--wrong); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Text-style button for rare actions. */
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0.25rem 0;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+}
+.link-btn:hover { text-decoration: underline; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.empty-note {
+  color: var(--muted);
+  font-style: italic;
+  font-size: 0.9rem;
+}
+
+/* Numbers that change or line up in columns. */
+.num { font-variant-numeric: tabular-nums; }
+
+.link-btn.danger { color: var(--wrong); }

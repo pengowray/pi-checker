@@ -1,0 +1,75 @@
+/* History page (stats.html). Shared page styles are in pages.css. */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  margin-bottom: 1.25rem;
+}
+.filter { display: flex; align-items: center; gap: 0.5rem; }
+.filter-label { font-size: 0.85rem; color: var(--muted); }
+.filters .setting-select { max-width: 16rem; }
+/* The mode filter wraps onto two lines on a phone rather than squeezing. */
+.filters .mode-selector { flex-wrap: wrap; border-radius: 18px; }
+.filters .mode-option { flex: 0 0 auto; }
+.filters .mode-option span { padding: 0.35rem 0.7rem; font-size: 0.85rem; white-space: nowrap; }
+
+.best-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+@media (max-width: 600px) {
+  .best-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.best-tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.6rem 0.7rem;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.best-value {
+  font-size: 1.5rem;
+  font-weight: 600;
+  margin-top: 0.15rem;
+  line-height: 1.2;
+}
+.best-value.missing { font-size: 0.9rem; font-weight: 400; font-style: italic; color: var(--muted); }
+.best-unit { font-size: 0.8rem; font-weight: 400; color: var(--muted); }
+.best-run { display: block; margin-top: 0.2rem; font-size: 0.8rem; color: var(--muted); }
+a.best-run { color: var(--accent); }
+
+.chart {
+  width: 100%;
+  height: 280px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.5rem;
+}
+.chart-tall { height: 420px; }
+
+.table-wrap { position: relative; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.runs-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.runs-table th, .runs-table td { padding: 0.45rem 0.6rem; text-align: left; white-space: nowrap; }
+.runs-table th { font-weight: 500; color: var(--muted); font-size: 0.78rem; border-bottom: 1px solid var(--border); }
+.runs-table tbody tr + tr td { border-top: 1px solid var(--border); }
+.runs-table .n { text-align: right; }
+.runs-table .when { line-height: 1.25; }
+.runs-table .muted { color: var(--muted); font-size: 0.8rem; }
+#runs-more { margin-top: 0.5rem; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.account-line { margin: 0 0 0.4rem; }
+.account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; }
+.account-message { margin: 0.6rem 0 0; font-size: 0.9rem; }

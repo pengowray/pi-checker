@@ -3193,6 +3193,15 @@ stopBtn.addEventListener('click', () => {
 });
 continueBtn.addEventListener('click', () => continueInPractice());
 
+// The History link opens the History page on the sequence being played,
+// after the run in progress is written to the store.
+document.getElementById('history-link').addEventListener('click', (e) => {
+  const href = 'stats.html#' + encodeURIComponent(state.sequenceId);
+  e.preventDefault();
+  const flushed = window.PiRecorder ? PiRecorder.flush() : Promise.resolve();
+  flushed.finally(() => { location.href = href; });
+});
+
 function toggleCompTimer() {
   if (state.mode !== 'sprint' && state.mode !== 'bullet') return;
   if (state.sprintEnded || state.bulletGameOver) return; // ended state always visible
