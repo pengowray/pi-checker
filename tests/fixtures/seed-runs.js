@@ -1,7 +1,8 @@
 // Makes realistic-looking stored runs for screenshots and tests: months of
 // π runs in all four modes, getting further over time, with mistakes and
 // long pauses at the same few digits. Run in a page that has RunStore and
-// SEQUENCES loaded: await seedRuns({ count: 120 }).
+// SEQUENCES loaded: await seedRuns({ count: 120 }). Resolves with the number
+// of runs written.
 window.seedRuns = async function seedRuns({ count = 120, days = 120, seq = 'pi', owner = null, seed = 7 } = {}) {
   let s = seed;
   const rand = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
@@ -49,6 +50,8 @@ window.seedRuns = async function seedRuns({ count = 120, days = 120, seq = 'pi',
       timeline, owner, closed: true, syncedAt: null,
     });
   }
-  for (const r of runs) await RunStore.put(r);
+  // Through RunStore, so each run gets its summary too. All at once: the
+  // writes queue in IndexedDB without waiting on each other.
+  await Promise.all(runs.map(r => RunStore.put(r)));
   return runs.length;
 };

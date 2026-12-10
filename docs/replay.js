@@ -44,6 +44,12 @@
   let spaceBoundaries = null;
   let isBullet = false;
   let bulletStart = DEFAULT_BULLET_START;
+  // DOOM is scored per value (the characters between separators). From
+  // engine 2 a value's characters have the value's index as their position,
+  // set once the game has scored the value; engine 1 recorded character
+  // indexes there.
+  let bytes = false;
+  let valuePos = false;
 
   // ---- The replayed state: the timeline applied up to the playhead ----
   // entries: { char, st, pos, missed } as the timeline describes them.
@@ -210,13 +216,15 @@
   }
 
   function expectedAt(pos) {
-    if (pos == null || !def || !def.digits) return '';
+    if (pos == null || !def) return '';
+    if (bytes) return valuePos && def.bytes[pos] !== undefined ? String(def.bytes[pos]) : '';
+    if (!def.digits) return '';
     const c = def.digits[pos];
     return c === undefined ? '' : c;
   }
 
-  // The nodes for one entry: missed digits found before it, the entry
-  // itself, and the gap after a list term (primes).
+  // The nodes for one entry: missed digits found before it (`before` of
+  // them), the entry itself, and the gap after a list term (primes).
   function nodesFor(e) {
     const nodes = [];
     const checked = e.st[0] !== 'p';
@@ -225,10 +233,18 @@
         const m = document.createElement('span');
         m.className = 'digit missed-marker';
         setCharText(m, ch);
-        m.title = 'missed digit';
+        m.title = bytes ? 'missed value' : 'missed digit';
         nodes.push(m);
       }
+      // A missed DOOM value is a whole value: a separator goes after it.
+      if (bytes && e.missed) {
+        const sp = document.createElement('span');
+        sp.className = 'digit missed-marker';
+        setCharText(sp, ' ');
+        nodes.push(sp);
+      }
     }
+    const before = nodes.length;
     const main = document.createElement('span');
     if (!checked) {
       main.className = 'digit pending';
@@ -240,7 +256,7 @@
       main.className = cls;
       if (status === 'wrong') {
         const exp = expectedAt(e.pos);
-        if (exp) main.title = 'typed ' + e.char + ', expected ' + exp;
+        if (exp) main.title = bytes ? 'expected ' + exp : 'typed ' + e.char + ', expected ' + exp;
       } else if (e.st.includes('s')) {
         main.title = 'skipped';
       }
@@ -253,7 +269,7 @@
       sp.textContent = ' ';
       nodes.push(sp);
     }
-    return nodes;
+    return { nodes, before };
   }
 
   function groupFor(pos) {
@@ -353,10 +369,9 @@
 
     for (let i = from; i < n; i++) {
       const e = entries[i];
-      const nodes = nodesFor(e);
+      const { nodes, before } = nodesFor(e);
       let k = 0;
-      const missedShown = e.st[0] !== 'p' ? e.missed.length : 0;
-      for (; k < missedShown; k++) place(nodes[k], pos++);
+      for (; k < before; k++) place(nodes[k], pos++);
       const mainPos = pos++;
       place(nodes[k++], mainPos);
       for (; k < nodes.length; k++) place(nodes[k], mainPos); // the gap after a term
@@ -386,19 +401,33 @@
 
   // As the game's tiles count them (countStats in script.js): only checked
   // entries; skipped and fixed digits are not counted as correct; digits
-  // skipped ahead before the start count as skipped.
+  // skipped ahead before the start count as skipped. DOOM counts values, as
+  // its tiles do: each value once, from its first character, once the game
+  // has scored it.
   function countStats() {
     let correct = 0, wrong = 0, missed = 0, skipped = 0, fixed = 0;
-    for (const e of entries) {
-      const s = e.st[0];
-      if (s === 'p') continue;
-      missed += e.missed.length;
-      if (s === 'c') {
-        if (e.st.includes('f')) fixed += 1;
-        else if (e.st.includes('s')) skipped += 1;
+    const count = (st) => {
+      if (st[0] === 'c') {
+        if (st.includes('f')) fixed += 1;
+        else if (st.includes('s')) skipped += 1;
         else correct += 1;
-      } else if (s === 'w') {
+      } else if (st[0] === 'w') {
         wrong += 1;
+      }
+    };
+    if (bytes) {
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (e.char === ' ' || (i > 0 && entries[i - 1].char !== ' ')) continue;
+        if (valuePos ? e.pos == null : e.st[0] === 'p') continue;
+        if (e.missed) missed += 1;
+        count(e.st);
+      }
+    } else {
+      for (const e of entries) {
+        if (e.st[0] === 'p') continue;
+        missed += e.missed.length;
+        count(e.st);
       }
     }
     skipped += offset;
@@ -562,15 +591,19 @@
       name += ' from digit ' + RunInfo.num(run.seqOffset + 1);
     }
     what.push(name);
-    const modes = [run.mode];
-    for (const ev of tl) if (ev[1] === 'm' && ev[2] !== modes[modes.length - 1]) modes.push(ev[2]);
-    what.push(modes.map(m => RunInfo.modeName(run.seq, m)).join(', then '));
+    what.push(RunInfo.modesText(run.seq, runModes()));
     $('run-what').textContent = what.join(' · ');
 
-    const ended = run.end
-      ? 'Ended by: ' + (RunInfo.END_LABEL[run.end] || run.end)
-      : 'No ending recorded';
+    const ended = run.end ? 'Ended by: ' + RunInfo.endText(run) : RunInfo.endText(run);
     $('run-when').textContent = 'Started ' + RunInfo.dateText(run) + ', ' + RunInfo.timeText(run) + ' · ' + ended;
+  }
+
+  // Every mode the run was played in, from the timeline (runs recorded
+  // before run.modes existed have only the timeline).
+  function runModes() {
+    const modes = [run.mode];
+    for (const ev of tl) if (ev[1] === 'm' && ev[2] !== modes[modes.length - 1]) modes.push(ev[2]);
+    return modes;
   }
 
   // Tiles for counts that stay at 0 for the whole run are hidden.
@@ -609,10 +642,12 @@
     gs = (def && def.naturalSpaces) || !(g > 0) ? 0 : g;
     spaceBoundaries = (def && def.spaceBoundaries) || null;
     isBullet = run.mode === 'bullet';
+    bytes = !!(def && def.bytes);
+    valuePos = bytes && (run.engine || 1) >= 2;
     const bs = parseInt(settings['pi-bullet-start'], 10);
     bulletStart = bs > 0 ? bs : DEFAULT_BULLET_START;
 
-    document.title = 'Replay: ' + RunInfo.seqName(run.seq) + ', ' + RunInfo.modeName(run.seq, run.mode) + ' · Pi Checker';
+    document.title = 'Replay: ' + RunInfo.seqName(run.seq) + ', ' + RunInfo.modesText(run.seq, runModes()) + ' · Pi Checker';
     describeRun();
     chooseTiles();
 

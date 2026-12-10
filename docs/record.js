@@ -9,14 +9,29 @@
 'use strict';
 
 window.PiRecorder = (() => {
-  // Raise when script.js starts scoring the same typing differently.
-  const ENGINE = 1;
+  // Raise when script.js starts scoring the same typing differently, or when
+  // the recorded numbers change meaning.
+  //   1: first version.
+  //   2: DOOM positions, reached, bestStreak and typed count values, not
+  //      characters; separators have no position; missed values are recorded.
+  const ENGINE = 2;
   // The run in progress is written to the store after this many timeline
   // events, so little is lost if the app is closed without warning.
   const SAVE_EVERY = 50;
+  // While its game page is open, a run holds a Web Lock named this plus its
+  // id, so a game page opened in another tab doesn't close it as left.
+  const LOCK_PREFIX = 'pi-run:';
+  // performance.now() stops while the device sleeps and the wall clock
+  // doesn't. A difference of more than this between them, from one timeline
+  // event to the next, is added to the timeline's times (as script.js's
+  // catchUpSuspendedTime adds it to the game clock).
+  const SLEEP_MIN_MS = 1000;
 
   let run = null;     // the record of the run in progress
   let t0 = 0;         // performance.now() at the run's first event
+  let slept = 0;      // ms the device slept during the run, added to times
+  let lastPerf = 0, lastWall = 0; // the clocks at the previous event
+  let releaseLock = null; // ends the run's Web Lock, when it has one
   let unsaved = 0;    // timeline events since the last write
   let added = false;  // whether any entry was ever added (runs without are not kept)
   let stored = false; // whether this run has been written to the store
@@ -72,9 +87,18 @@ window.PiRecorder = (() => {
     return (window.PiAccount && PiAccount.userId()) || null;
   }
 
+  // Byte-level sequences (DOOM) are scored per value: the characters between
+  // separators (computeByteStatuses in script.js).
+  function isBytes(seq) {
+    const def = SEQUENCES[seq];
+    return !!(def && def.bytes);
+  }
+
   // p waiting to be checked, c correct, w wrong; then s skipped, f fixed.
-  function entryCode(e) {
-    if (!e.checked) return 'p';
+  // DOOM shows each value's colour once it is decided, checked or not, so
+  // only its status counts there.
+  function entryCode(e, bytes) {
+    if (!bytes && !e.checked) return 'p';
     let c = e.status === 'correct' ? 'c' : e.status === 'wrong' ? 'w' : String(e.status || '?')[0];
     if (e.skipped) c += 's';
     else if (e.corrected && e.status === 'correct') c += 'f';
@@ -83,12 +107,18 @@ window.PiRecorder = (() => {
 
   // The sequence position an entry was scored against, counting from the
   // first digit after the integer part, or null where positions don't apply.
-  function entryPos(e) {
+  // DOOM: the index of the value (byte) it was scored against, or null for a
+  // separator or a value not scored yet.
+  function entryPos(e, bytes) {
+    if (bytes) return typeof e.valueIdx === 'number' ? e.valueIdx : null;
     return (typeof e.seqIdxAfter === 'number' && e.seqIdxAfter > 0)
       ? state.seqOffset + e.seqIdxAfter - 1 : null;
   }
 
-  function entryMissed(e) {
+  // The digits found left out before this entry. DOOM: the left-out value,
+  // in decimal, on the first character of the value typed after it.
+  function entryMissed(e, bytes) {
+    if (bytes) return e.missedValue || '';
     return e.checked && e.missedBefore && e.missedBefore.length ? e.missedBefore.join('') : '';
   }
 
@@ -106,9 +136,8 @@ window.PiRecorder = (() => {
     return null;
   }
 
-  function summarize() {
-    const def = SEQUENCES[state.sequenceId];
-    const s = (def && def.bytes && state.doomScore) ? { ...state.doomScore } : countStats(state.entries);
+  // typed, reached and bestStreak, per digit.
+  function digitCounts() {
     let typed = 0, reached = 0, streak = 0, best = 0;
     for (const e of state.entries) {
       if (!e.skipped) typed += 1;
@@ -118,17 +147,73 @@ window.PiRecorder = (() => {
       streak = clean ? streak + 1 : 0;
       if (streak > best) best = streak;
       if (e.status === 'correct' && !e.skipped) {
-        const p = entryPos(e);
+        const p = entryPos(e, false);
         if (p !== null && p + 1 > reached) reached = p + 1;
       }
     }
+    return { typed, reached, bestStreak: best };
+  }
+
+  // The same per value (DOOM), read from each value's first character: all
+  // the characters of a value share its status. Values not scored yet count
+  // as typed only.
+  function valueCounts() {
+    const es = state.entries;
+    let typed = 0, reached = 0, streak = 0, best = 0;
+    for (let i = 0; i < es.length; i++) {
+      const e = es[i];
+      if (e.char === ' ' || (i > 0 && es[i - 1].char !== ' ')) continue;
+      if (!e.skipped) typed += 1;
+      if (typeof e.valueIdx !== 'number') continue;
+      const right = e.status === 'correct' && !e.skipped;
+      streak = right && !e.corrected && !e.missedValue ? streak + 1 : 0;
+      if (streak > best) best = streak;
+      if (right && e.valueIdx + 1 > reached) reached = e.valueIdx + 1;
+    }
+    return { typed, reached, bestStreak: best };
+  }
+
+  // The summary of run r, read from the game's state (still r's: a clear
+  // calls beforeClear before it changes anything).
+  function summarize(r) {
+    const bytes = isBytes(r.seq);
+    const s = (bytes && state.doomScore) ? { ...state.doomScore } : countStats(state.entries);
+    const { typed, reached, bestStreak } = bytes ? valueCounts() : digitCounts();
     return {
       typed, correct: s.correct, wrong: s.wrong, fixed: s.fixed, missed: s.missed, skipped: s.skipped,
-      reached, bestStreak: best, activeMs: Math.round(runElapsedSeconds() * 1000),
+      reached, bestStreak, activeMs: Math.round(runElapsedSeconds() * 1000),
     };
   }
 
+  // Holds a Web Lock for the run until the function returned is called (or
+  // the page goes away). Without Web Locks, every run not closed is closed
+  // as left by the next game page that opens.
+  function holdLock(id) {
+    if (!(navigator.locks && navigator.locks.request)) return null;
+    let release;
+    const held = new Promise(res => { release = res; });
+    navigator.locks.request(LOCK_PREFIX + id, () => held).catch(() => {});
+    return release;
+  }
+  function dropLock() {
+    if (releaseLock) releaseLock();
+    releaseLock = null;
+  }
+
+  // The ids of runs whose game page is open, in this tab or another.
+  async function openRunIds() {
+    try {
+      if (!(navigator.locks && navigator.locks.query)) return new Set();
+      const { held = [] } = await navigator.locks.query();
+      return new Set(held.map(l => l.name || '').filter(n => n.startsWith(LOCK_PREFIX))
+        .map(n => n.slice(LOCK_PREFIX.length)));
+    } catch (e) {
+      return new Set();
+    }
+  }
+
   function begin() {
+    dropLock();
     run = {
       id: uuid(),
       v: 1,
@@ -142,6 +227,7 @@ window.PiRecorder = (() => {
       seqData: seqData(state.sequenceId),
       seqOffset: state.seqOffset,
       mode: state.mode,
+      modes: [state.mode],
       settings: settingsSnapshot(),
       end: null,
       summary: null,
@@ -150,29 +236,63 @@ window.PiRecorder = (() => {
       closed: false,
       syncedAt: null,
     };
-    t0 = performance.now();
+    t0 = lastPerf = performance.now();
+    lastWall = Date.now();
+    slept = 0;
+    releaseLock = holdLock(run.id);
     unsaved = 0;
     added = false;
     stored = false;
     chars = []; codes = []; poss = []; misses = [];
     lastOffset = state.seqOffset;
     lastMode = state.mode;
-    lastBudget = state.mode === 'bullet' ? state.bulletBudget : null;
+    // The bank before the first digit: in bullet the first digit's bonus or
+    // penalty is already applied by the time the run begins.
+    lastBudget = state.mode === 'bullet' ? state.bulletStartSeconds : null;
     lastEnd = null;
   }
 
+  // ms since the run's first event, including time the device slept.
+  function stamp() {
+    const perf = performance.now();
+    const wall = Date.now();
+    const lost = (wall - lastWall) - (perf - lastPerf);
+    if (lost > SLEEP_MIN_MS) slept += lost;
+    lastPerf = perf;
+    lastWall = wall;
+    return Math.round(perf - t0 + slept);
+  }
+
   function push(ev) {
-    run.timeline.push([Math.round(performance.now() - t0), ...ev]);
+    run.timeline.push([stamp(), ...ev]);
     unsaved += 1;
   }
 
-  function save() {
-    if (!run || !added || !window.RunStore) return Promise.resolve();
-    run.summary = summarize();
+  // A copy of the run with its summary, for the store; later changes to the
+  // run don't race the write.
+  function snapshot(r) {
+    r.summary = summarize(r);
     unsaved = 0;
     stored = true;
-    // A copy, so later changes to the run don't race the write.
-    return RunStore.put(JSON.parse(JSON.stringify(run))).catch(err => console.warn('Could not save the run:', err));
+    return JSON.parse(JSON.stringify(r));
+  }
+
+  // Resolves true when the copy was written.
+  function write(copy) {
+    return RunStore.put(copy).then(() => true, (err) => {
+      console.warn('Could not save the run:', err);
+      return false;
+    });
+  }
+
+  function save() {
+    if (!run || !added || !window.RunStore) return Promise.resolve(true);
+    const copy = snapshot(run);
+    return write(copy).then((ok) => {
+      // Write it again at the next save, or when the page is hidden.
+      if (!ok && run && run.id === copy.id) unsaved = Math.max(unsaved, 1);
+      return ok;
+    });
   }
 
   function observe() {
@@ -183,6 +303,7 @@ window.PiRecorder = (() => {
     const es = state.entries;
     const n = es.length;
     const had = chars.length;
+    const bytes = isBytes(run.seq);
 
     // The first index where the entries differ in character from what was
     // recorded: everything from there on was erased (and maybe retyped).
@@ -196,7 +317,7 @@ window.PiRecorder = (() => {
     }
     for (let i = 0; i < keep; i++) {
       const e = es[i];
-      const code = entryCode(e), pos = entryPos(e), missed = entryMissed(e);
+      const code = entryCode(e, bytes), pos = entryPos(e, bytes), missed = entryMissed(e, bytes);
       if (code !== codes[i] || pos !== poss[i] || missed !== misses[i]) {
         push(missed ? ['=', i, code, pos, missed] : ['=', i, code, pos]);
         codes[i] = code; poss[i] = pos; misses[i] = missed;
@@ -204,10 +325,17 @@ window.PiRecorder = (() => {
     }
     for (let i = keep; i < n; i++) {
       const e = es[i];
-      const code = entryCode(e), pos = entryPos(e), missed = entryMissed(e);
+      const code = entryCode(e, bytes), pos = entryPos(e, bytes), missed = entryMissed(e, bytes);
       push(missed ? ['+', e.char, code, pos, missed] : ['+', e.char, code, pos]);
       chars[i] = e.char; codes[i] = code; poss[i] = pos; misses[i] = missed;
       added = true;
+    }
+
+    // The long digit file can arrive after the run began; the run is scored
+    // against it from then on.
+    const def = SEQUENCES[run.seq];
+    if (def && typeof def.digits === 'string' && def.digits.length !== run.seqData.len) {
+      run.seqData = seqData(run.seq);
     }
 
     if (state.seqOffset !== lastOffset) {
@@ -215,9 +343,18 @@ window.PiRecorder = (() => {
       lastOffset = state.seqOffset;
     }
     if (state.mode !== lastMode) {
+      // The figures for the part played in the starting mode, which the
+      // History page counts towards that mode's bests. The entries and the
+      // clock are still as they were at the change.
+      if (!run.modeSummary) run.modeSummary = summarize(run);
       push(['m', state.mode]);
       lastMode = state.mode;
-      if (!endState()) run.endedAt = null; // carried on after the end, in practice
+      run.modes.push(state.mode);
+      // Carried on after the end, in practice: not ended any more.
+      if (!endState()) {
+        run.end = null;
+        run.endedAt = null;
+      }
     }
     if (state.mode === 'bullet' && state.bulletBudget !== lastBudget) {
       if (lastBudget !== null) push(['$', state.bulletBudget]);
@@ -242,31 +379,36 @@ window.PiRecorder = (() => {
     if (!run) return;
     observe();
     const finished = run;
+    run = null;
+    dropLock();
     if (!added) {
       if (stored && window.RunStore) RunStore.delete(finished.id);
-      run = null;
       return;
     }
     finished.end = endState() || 'restart';
     if (!finished.endedAt) finished.endedAt = Date.now();
     finished.closed = true;
-    save().then(() => {
-      if (window.PiSync) PiSync.runClosed();
+    if (!window.RunStore) return;
+    const copy = snapshot(finished);
+    // Nothing writes this run again later, so a failed write is tried once more.
+    write(copy).then(ok => ok || write(copy)).then((ok) => {
+      if (ok && window.PiSync) PiSync.runClosed();
     });
-    run = null;
   }
 
   // Runs a previous page left open (the app was closed mid-run) are closed
-  // as "left".
+  // as "left". Runs open in another tab's game page are left alone.
   function closeLeftRuns() {
     if (!window.RunStore) return Promise.resolve(0);
-    const current = run && run.id;
-    return RunStore.update(r => {
-      if (r.closed || r.id === current) return;
-      r.closed = true;
-      if (!r.end) r.end = 'left';
-      if (!r.endedAt) r.endedAt = r.savedAt || r.startedAt;
-      return r;
+    return openRunIds().then((open) => {
+      const current = run && run.id;
+      return RunStore.update(r => {
+        if (r.closed || r.id === current || open.has(r.id)) return;
+        r.closed = true;
+        if (!r.end) r.end = 'left';
+        if (!r.endedAt) r.endedAt = r.savedAt || r.startedAt;
+        return r;
+      });
     }).catch(err => { console.warn('Could not close earlier runs:', err); return 0; });
   }
 
@@ -275,6 +417,12 @@ window.PiRecorder = (() => {
   });
   window.addEventListener('pagehide', () => {
     if (run && unsaved > 0) save();
+    // A page kept for Back (the back/forward cache) holds no lock; it takes
+    // the lock again if it is shown again.
+    dropLock();
+  });
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted && run && !releaseLock) releaseLock = holdLock(run.id);
   });
 
   const ready = closeLeftRuns();

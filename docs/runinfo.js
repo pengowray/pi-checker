@@ -8,14 +8,23 @@ window.RunInfo = (() => {
   const MODE_LABEL = { practice: 'Practice', hardcore: 'Hardcore', sprint: 'Sprint', bullet: 'Bullet' };
 
   // How the run ended (run.end), as the Runs table and the Replay page show it.
+  // "left": the game page went away mid-run (the app or tab was closed, or
+  // the player opened History).
   const END_LABEL = {
     failed: 'Wrong digit',
     timeout: 'Time ran out',
     stopped: 'Stopped',
     complete: 'Finished',
     restart: 'Restarted',
-    left: 'App closed',
+    left: 'Left the game',
   };
+  // A run with no end yet: its game page is open, or was left and hasn't
+  // been closed by the next game page yet.
+  const NO_END = 'In progress';
+
+  function endText(run) {
+    return run.end ? (END_LABEL[run.end] || String(run.end)) : NO_END;
+  }
 
   // SEQUENCES is a top-level const in sequence-defs.js, so it is a global
   // binding but not a property of window.
@@ -31,7 +40,18 @@ window.RunInfo = (() => {
   // Sequences can rename the modes (DOOM calls them other names).
   function modeName(seqId, mode) {
     const def = seqDef(seqId);
-    return (def && def.modeLabels && def.modeLabels[mode]) || MODE_LABEL[mode] || mode;
+    return (def && def.modeLabels && def.modeLabels[mode]) || MODE_LABEL[mode] || String(mode);
+  }
+
+  // Every mode the run was played in, in order (a run continued in practice
+  // has two). Runs recorded before run.modes existed give their start mode.
+  function modesOf(run) {
+    return Array.isArray(run.modes) && run.modes.length ? run.modes : [run.mode];
+  }
+
+  // "Hardcore", or "Hardcore, then Practice".
+  function modesText(seqId, modes) {
+    return modes.map(m => modeName(seqId, m)).join(', then ');
   }
 
   // 0:42, 12:05, 1:02:09
@@ -65,12 +85,16 @@ window.RunInfo = (() => {
   function dateText(run) { return dateFmt.format(localDate(run)); }
   function timeText(run) { return timeFmt.format(localDate(run)); }
 
-  // Correct digits per minute, or null when the run is too short to say.
-  function speed(run) {
-    const s = run.summary || {};
+  // Correct digits per minute in a run's summary (or the part of it played
+  // in one mode), or null when the run is too short to say.
+  function speed(summary) {
+    const s = summary || {};
     if (!s.activeMs || s.activeMs < 10000 || (s.correct || 0) < 10) return null;
     return s.correct / (s.activeMs / 60000);
   }
 
-  return { MODES, MODE_LABEL, END_LABEL, seqName, modeName, clock, duration, num, localDate, dayKey, dateText, timeText, speed };
+  return {
+    MODES, MODE_LABEL, END_LABEL, endText, seqName, modeName, modesOf, modesText,
+    clock, duration, num, localDate, dayKey, dateText, timeText, speed,
+  };
 })();

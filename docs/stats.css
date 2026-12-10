@@ -14,6 +14,9 @@
 .filters .mode-selector { flex-wrap: wrap; border-radius: 18px; }
 .filters .mode-option { flex: 0 0 auto; }
 .filters .mode-option span { padding: 0.35rem 0.7rem; font-size: 0.85rem; white-space: nowrap; }
+/* White on the dark theme's light blue accent is 2.5:1. Dark text on it is
+   over 7:1, as on the Replay page's speed buttons. */
+[data-theme="dark"] .filters .mode-option input:checked + span { color: var(--bg); }
 
 .best-tiles {
   display: grid;
@@ -79,5 +82,11 @@ a.best-run { color: var(--accent); }
 @media (max-width: 600px) {
   .runs-table .wide { display: none; }
   .runs-table th { white-space: normal; }
+  /* "Hardcore, then Practice" wraps, and the cells are a little closer, so
+     the table still fits a 375 px phone without scrolling sideways. */
+  .runs-table td.mode { white-space: normal; }
+  .runs-table th, .runs-table td { padding-left: 0.45rem; padding-right: 0.45rem; }
 }
-.filter-count { color: inherit; opacity: 0.75; font-size: 0.8em; }
+/* The count is set apart by its size only: at 75% opacity it was under
+   4.5:1 contrast in both themes. */
+.filter-count { color: inherit; font-size: 0.8em; }

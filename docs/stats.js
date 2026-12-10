@@ -3,7 +3,7 @@
 'use strict';
 
 (() => {
-  const { MODES, END_LABEL } = RunInfo;
+  const { MODES } = RunInfo;
   const RUNS_PAGE = 50;
 
   const els = {
@@ -88,22 +88,69 @@
     return charts[name];
   }
 
+  // The progress and speed charts put the plot 40 px down (PLOT_TOP), under
+  // one line of legend. ECharts doesn't move the plot when the legend wraps
+  // onto a second line (on a phone, with every mode in the legend), so that
+  // line was drawn over the top of the plot. This reads where the drawn
+  // legend ends and moves the plot down, keeping the 14 px gap under it.
+  const PLOT_TOP = 40;
+  function fitLegend(c) {
+    if (!c.getModel || !c.getViewOfComponentModel) return;
+    const legend = c.getModel().getComponent('legend');
+    const view = legend && c.getViewOfComponentModel(legend);
+    if (!view) return;
+    const r = view.group.getBoundingRect();
+    const top = Math.max(PLOT_TOP, Math.ceil(view.group.y + r.y + r.height) + 14);
+    if (c.getOption().grid[0].top !== top) c.setOption({ grid: { top } });
+  }
+
+  // For text put into the charts' HTML tooltips. Runs downloaded by sync
+  // are stored as the server sent them, so any field could hold markup.
+  const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  function esc(v) {
+    return String(v).replace(/[&<>"']/g, c => ESC[c]);
+  }
+
   // ---- Runs ----
   function owner() {
     return (window.PiAccount && PiAccount.userId()) || null;
   }
 
+  // Who the runs were last read for, and how many runs sync had added or
+  // removed on this device by then (see reload).
+  let loadedFor = null;
+  let loads = 0;
+  function loadKey() {
+    return `${owner()}|${window.PiSync ? PiSync.status.changes : 0}`;
+  }
+
+  // Reads the runs' summaries (no timelines; the positions chart reads those
+  // itself) and shows them.
   async function load() {
+    const key = loadKey();
+    const n = ++loads;
     let runs = [];
     try {
-      runs = await RunStore.all();
+      runs = await RunStore.summaries();
     } catch (err) {
+      if (n !== loads) return;
+      loadedFor = null;
       showEmpty(`Couldn't read the runs on this device: ${err.message}`);
       return;
     }
+    if (n !== loads) return; // a later load is under way
+    loadedFor = key;
     const me = owner();
     allRuns = runs.filter(r => r.summary && (r.owner || null) === me);
+    clearPositions();
     render();
+  }
+
+  // account.js calls this after every sync and account action. The runs are
+  // read again only when the signed-in user changed or a sync added or
+  // removed runs on this device.
+  function reload() {
+    return loadKey() === loadedFor ? Promise.resolve() : load();
   }
 
   function showEmpty(text) {
@@ -121,6 +168,17 @@
     return runsOf(seqId).filter(r => mode === 'all' || r.mode === mode);
   }
 
+  // The figures to show for a run. A run that went on in another mode
+  // (Continue in practice) counts towards its starting mode only up to the
+  // change (run.modeSummary); "All" shows the whole run.
+  function summaryOf(r) {
+    return (mode !== 'all' && r.modeSummary) || r.summary;
+  }
+
+  function modesText(r) {
+    return RunInfo.modesText(r.seq, RunInfo.modesOf(r));
+  }
+
   // ---- Filters ----
   function buildFilters() {
     const counts = new Map();
@@ -129,8 +187,10 @@
     const ids = Object.keys(SEQUENCES).filter(id => counts.has(id));
     for (const id of counts.keys()) if (!ids.includes(id)) ids.push(id);
 
-    const fromHash = decodeURIComponent(location.hash.slice(1));
-    if (!seqId) {
+    let fromHash = location.hash.slice(1);
+    try { fromHash = decodeURIComponent(fromHash); } catch (e) { /* a broken link: use it as it is */ }
+    // The sequence shown can lose its last run (another account signed in).
+    if (!seqId || !counts.has(seqId)) {
       if (counts.has(fromHash)) seqId = fromHash;
       else seqId = allRuns.reduce((a, b) => (b.startedAt > a.startedAt ? b : a)).seq;
     }
@@ -216,35 +276,40 @@
       const a = document.createElement('a');
       a.className = 'best-run';
       a.href = 'replay.html?id=' + encodeURIComponent(run.id);
-      a.textContent = `Replay: ${RunInfo.modeName(run.seq, run.mode)}, ${RunInfo.dateText(run)}`;
+      a.textContent = `Replay: ${modesText(run)}, ${RunInfo.dateText(run)}`;
       div.append(a);
     }
     return div;
   }
 
+  // Why a run has no speed (RunInfo.speed), for the Fastest tile and the
+  // speed chart.
+  const NO_SPEED = 'No run of at least 10 seconds and 10 correct digits yet';
+
   function renderTiles(runs) {
-    const far = best(runs, r => r.summary.reached);
-    const streak = best(runs, r => r.summary.bestStreak);
-    const fast = best(runs, r => RunInfo.speed(r));
-    const totalMs = runs.reduce((a, r) => a + (r.summary.activeMs || 0), 0);
+    const far = best(runs, r => summaryOf(r).reached);
+    const streak = best(runs, r => summaryOf(r).bestStreak);
+    const fast = best(runs, r => RunInfo.speed(summaryOf(r)));
+    const totalMs = runs.reduce((a, r) => a + (summaryOf(r).activeMs || 0), 0);
     els.tiles.replaceChildren(
       tile('Furthest digit', far && RunInfo.num(far.v), far ? '' : 'No correct digits yet', far && far.r),
       tile('Longest streak', streak && RunInfo.num(streak.v), streak ? 'correct in a row' : 'No correct digits yet', streak && streak.r),
-      tile('Fastest', fast && Math.round(fast.v), fast ? 'correct digits/min' : 'No run with 10 or more correct digits yet', fast && fast.r),
+      tile('Fastest', fast && Math.round(fast.v), fast ? 'correct digits/min' : NO_SPEED, fast && fast.r),
       tile('Time played', RunInfo.duration(totalMs), '', null, `${RunInfo.num(runs.length)} ${runs.length === 1 ? 'run' : 'runs'}`),
     );
   }
 
   // ---- Charts ----
   function tooltipForRun(r) {
-    const s = r.summary;
-    const speed = RunInfo.speed(r);
+    const s = summaryOf(r);
+    const speed = RunInfo.speed(s);
+    const ended = r.end ? `Ended: ${RunInfo.endText(r).toLowerCase()}` : RunInfo.endText(r);
     return [
-      `<b>Started ${RunInfo.dateText(r)} ${RunInfo.timeText(r)}</b>`,
-      `${RunInfo.modeName(r.seq, r.mode)}. Ended: ${(END_LABEL[r.end] || r.end || '').toLowerCase()}`,
-      `Furthest digit: ${RunInfo.num(s.reached)}`,
-      `Correct: ${RunInfo.num(s.correct)}, wrong: ${RunInfo.num(s.wrong)}`,
-      `Time: ${RunInfo.clock(s.activeMs)}` + (speed ? `, ${Math.round(speed)} correct digits/min` : ''),
+      `<b>Started ${esc(RunInfo.dateText(r))} ${esc(RunInfo.timeText(r))}</b>`,
+      esc(`${modesText(r)}. ${ended}`),
+      esc(`Furthest digit: ${RunInfo.num(s.reached)}`),
+      esc(`Correct: ${RunInfo.num(s.correct)}, wrong: ${RunInfo.num(s.wrong)}`),
+      esc(`Time: ${RunInfo.clock(s.activeMs)}` + (speed ? `, ${Math.round(speed)} correct digits/min` : '')),
       TOUCH ? '<i>Tap again to replay</i>' : '<i>Click to replay</i>',
     ].join('<br>');
   }
@@ -290,10 +355,10 @@
     const sorted = [...runs].sort((a, b) => a.startedAt - b.startedAt);
     let top = 0;
     const bestLine = sorted.map(r => {
-      top = Math.max(top, r.summary.reached);
+      top = Math.max(top, summaryOf(r).reached);
       return [r.startedAt, top];
     });
-    const series = modeSeries(t, runs, r => r.summary.reached);
+    const series = modeSeries(t, runs, r => summaryOf(r).reached);
     series.unshift({
       name: 'Best so far',
       type: 'line',
@@ -310,33 +375,44 @@
     c.setOption({
       ...baseOptions(t),
       legend: { top: 0, textStyle: { color: t.ink2 }, itemGap: 14 },
-      grid: { left: 8, right: 16, top: 40, bottom: 8, containLabel: true },
+      grid: { left: 8, right: 16, top: PLOT_TOP, bottom: 8, containLabel: true },
       tooltip: { ...baseOptions(t).tooltip, trigger: 'item', formatter: p => tooltipForRun(p.data.run) },
       xAxis: timeAxis(t),
       yAxis: { type: 'value', minInterval: 1, ...axisStyle(t) },
       series,
     }, true);
+    fitLegend(c);
     onRunClick(c);
     els.progress.setAttribute('aria-label',
       `Furthest digit in each of ${runs.length} runs over time. Best: ${RunInfo.num(top)}.`);
   }
 
+  // Whether the speed chart shows NO_SPEED instead of points. The message's
+  // wrap width is set in pixels when it is drawn, so a resize draws it again.
+  let speedEmpty = false;
+
   function renderSpeed(t, runs) {
     const c = chart('speed', els.speed);
-    const withSpeed = runs.filter(r => RunInfo.speed(r) != null);
+    const speedOf = r => RunInfo.speed(summaryOf(r));
+    const withSpeed = runs.filter(r => speedOf(r) != null);
+    speedEmpty = !withSpeed.length;
     c.setOption({
       ...baseOptions(t),
       legend: { top: 0, textStyle: { color: t.ink2 }, itemGap: 14 },
-      grid: { left: 8, right: 16, top: 40, bottom: 8, containLabel: true },
+      grid: { left: 8, right: 16, top: PLOT_TOP, bottom: 8, containLabel: true },
       tooltip: { ...baseOptions(t).tooltip, trigger: 'item', formatter: p => tooltipForRun(p.data.run) },
       xAxis: timeAxis(t),
       yAxis: { type: 'value', ...axisStyle(t), axisLabel: { color: t.ink2, formatter: v => Math.round(v) } },
-      series: modeSeries(t, withSpeed, r => RunInfo.speed(r)),
+      series: modeSeries(t, withSpeed, speedOf),
       graphic: withSpeed.length ? [] : [{
         type: 'text', left: 'center', top: 'middle',
-        style: { text: 'No run with 10 or more correct digits yet', fill: t.ink2, fontStyle: 'italic', fontSize: 14 },
+        style: {
+          text: NO_SPEED, fill: t.ink2, fontStyle: 'italic', fontSize: 14,
+          width: Math.max(200, els.speed.clientWidth - 40), overflow: 'break', textAlign: 'center',
+        },
       }],
     }, true);
+    fitLegend(c);
     onRunClick(c);
     els.speed.setAttribute('aria-label', `Correct digits per minute in ${withSpeed.length} runs over time.`);
   }
@@ -347,12 +423,15 @@
     for (const r of allRuns) {
       if (mode !== 'all' && r.mode !== mode) continue;
       const k = RunInfo.dayKey(r);
-      minutes.set(k, (minutes.get(k) || 0) + (r.summary.activeMs || 0) / 60000);
+      minutes.set(k, (minutes.get(k) || 0) + (summaryOf(r).activeMs || 0) / 60000);
     }
+    // Runs are filed under the date where they were played (dayKey); the
+    // range ends on today's date here.
+    const localDay = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     const today = new Date();
-    const end = today.toISOString().slice(0, 10);
-    const start = new Date(today.getTime() - 26 * 7 * 86400000).toISOString().slice(0, 10);
-    const data = [...minutes].filter(([k]) => k >= start).map(([k, m]) => [k, Math.max(1, Math.round(m))]);
+    const end = localDay(today);
+    const start = localDay(new Date(today.getTime() - 26 * 7 * 86400000));
+    const data = [...minutes].filter(([k]) => k >= start && k <= end).map(([k, m]) => [k, Math.max(1, Math.round(m))]);
     const max = Math.max(10, ...data.map(d => d[1]));
     const narrow = els.days.clientWidth < 560;
     const c = chart('days', els.days);
@@ -387,45 +466,78 @@
     els.days.setAttribute('aria-label', `Minutes played per day over the last 26 weeks, on ${data.length} days.`);
   }
 
-  // From the timelines: for each digit position, how many runs reached it,
-  // how many had a wrong digit there, the median pause before it was typed,
-  // and the correct digit.
-  function positionStats(runs) {
-    const reachedBy = [];
-    const wrongIn = [];
-    const pauses = [];
-    const digit = [];
+  // From the timelines: for each sequence position, how many runs reached
+  // it, how many had a mistake there (a wrong digit, or a digit found left
+  // out), the median pause before it was typed, and the correct digit.
+  //
+  // Each entry counts once, with the last state the timeline gave it before
+  // it was erased or the run ended. So a digit shown wrong only until the
+  // game found a left-out digit before it (and checked it against the next
+  // position) counts as correct, and a wrong digit erased with backspace
+  // still counts as wrong.
+  //
+  // opts.untilModeChange: only the part of each run played in its starting
+  // mode. opts.bytes: DOOM, where a position is a value, the characters of a
+  // value share its position, and a missed value is one position.
+  //
+  // Rows are made only for positions some run reached. A row { gap } stands
+  // for positions between them that no run typed (runs that skipped ahead).
+  function positionStats(runs, opts = {}) {
+    const reachedBy = new Map();
+    const wrongIn = new Map();
+    const pauses = new Map();
+    const digit = new Map();
+    const bump = (m, p) => m.set(p, (m.get(p) || 0) + 1);
     for (const r of runs) {
-      const seen = new Set();
+      const reached = new Set();
       const wrong = new Set();
-      const chars = []; // the entries' characters, by index, as the timeline goes
+      // The entries as the timeline goes: { char, code, pos, missed, gap }.
+      const entries = [];
+      const settle = (e) => {
+        if (e.pos == null || e.code[0] === 'p' || e.code.includes('s')) return;
+        reached.add(e.pos);
+        if (e.code[0] === 'w') wrong.add(e.pos);
+        else if (e.code[0] === 'c' && !opts.bytes && !digit.has(e.pos)) digit.set(e.pos, e.char);
+        if (e.gap != null) {
+          if (!pauses.has(e.pos)) pauses.set(e.pos, []);
+          pauses.get(e.pos).push(e.gap);
+        }
+        if (e.missed) {
+          const k = opts.bytes ? 1 : e.missed.length;
+          for (let j = 0; j < k; j++) {
+            const p = e.pos - k + j;
+            if (p < 0) continue;
+            reached.add(p);
+            wrong.add(p);
+            if (!opts.bytes && !digit.has(p)) digit.set(p, e.missed[j]);
+          }
+        }
+      };
       let lastAdd = null;
       for (const ev of r.timeline || []) {
         const kind = ev[1];
-        if (kind === '-') { chars.length = ev[2]; continue; }
-        if (kind !== '+' && kind !== '=') continue;
-        // '+': [t, '+', char, state, pos]; '=': [t, '=', index, state, pos]
-        const code = ev[3];
-        const pos = ev[4];
-        let char;
-        if (kind === '+') {
-          char = ev[2];
-          chars.push(char);
-          const gap = lastAdd === null ? null : ev[0] - lastAdd;
+        if (kind === 'm' && opts.untilModeChange) break;
+        if (kind === '-') {
+          for (let i = ev[2]; i < entries.length; i++) settle(entries[i]);
+          if (ev[2] < entries.length) entries.length = ev[2];
+        } else if (kind === '+') {
+          // '+': [t, '+', char, state, pos, missed?]
+          const prev = entries[entries.length - 1];
+          let gap = lastAdd === null ? null : ev[0] - lastAdd;
           lastAdd = ev[0];
-          if (pos != null && gap != null && !code.includes('s')) (pauses[pos] = pauses[pos] || []).push(gap);
-        } else {
-          char = chars[ev[2]];
+          // DOOM: the pause before a value, not between its digits.
+          if (opts.bytes && prev && prev.char !== ' ') gap = null;
+          entries.push({ char: ev[2], code: ev[3], pos: ev[4], missed: ev[5] || '', gap });
+        } else if (kind === '=') {
+          // '=': [t, '=', index, state, pos, missed?]
+          const e = entries[ev[2]];
+          if (e) { e.code = ev[3]; e.pos = ev[4]; e.missed = ev[5] || ''; }
         }
-        if (pos == null || code.includes('s')) continue;
-        if (code[0] === 'c') digit[pos] = char;
-        seen.add(pos);
-        if (code[0] === 'w') wrong.add(pos);
       }
-      for (const p of seen) reachedBy[p] = (reachedBy[p] || 0) + 1;
-      for (const p of wrong) wrongIn[p] = (wrongIn[p] || 0) + 1;
+      for (const e of entries) settle(e);
+      for (const p of reached) bump(reachedBy, p);
+      for (const p of wrong) bump(wrongIn, p);
     }
-    const n = reachedBy.length;
     const median = a => {
       if (!a || !a.length) return null;
       const s = [...a].sort((x, y) => x - y);
@@ -433,36 +545,174 @@
       return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
     };
     const rows = [];
-    for (let p = 0; p < n; p++) {
-      rows.push({ pos: p, reached: reachedBy[p] || 0, wrong: wrongIn[p] || 0, pause: median(pauses[p]), digit: digit[p] });
+    let prev = null;
+    for (const p of [...reachedBy.keys()].sort((a, b) => a - b)) {
+      if (prev !== null && p > prev + 1) rows.push({ gap: true, from: prev + 1, to: p - 1 });
+      rows.push({ pos: p, reached: reachedBy.get(p), wrong: wrongIn.get(p) || 0, pause: median(pauses.get(p)), digit: digit.get(p) });
+      prev = p;
     }
     return rows;
   }
 
+  // Rows for positions, without the gap rows.
+  function positionCount(rows) {
+    let n = 0;
+    for (const r of rows) if (!r.gap) n += 1;
+    return n;
+  }
+
+  // The positions chart is the only part of the page that needs timelines.
+  // They are read when the section comes near the screen, for the newest
+  // POSITIONS_MAX runs of the filter, and the rows made from them are kept
+  // per sequence, mode and number of runs, so going back to a filter shown
+  // before reads nothing.
+  const POSITIONS_MAX = 300;
+  const positionsCache = new Map(); // key -> {promise, rows}
+  let positionsWant = null;         // {key, runs} for the current filter
+  let positionsShown = null;        // key of the rows the chart shows
+  let positionsNear = false;        // whether the section is near the screen
+
+  // The note under the chart's heading that says when the chart counts only
+  // the newest runs. (It could move into stats.html, as the speed chart's
+  // note is.)
+  const positionsNote = document.createElement('p');
+  positionsNote.className = 'section-note';
+  positionsNote.hidden = true;
+  els.positions.before(positionsNote);
+
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver((entries) => {
+      positionsNear = entries[entries.length - 1].isIntersecting;
+      if (positionsNear) showPositions();
+    }, { rootMargin: '300px 0px' }).observe(els.positionsSection);
+  } else {
+    positionsNear = true;
+  }
+
+  function clearPositions() {
+    positionsCache.clear();
+    positionsShown = null;
+  }
+
+  function positionRows(key, runs, opts) {
+    let entry = positionsCache.get(key);
+    if (!entry) {
+      entry = { rows: null };
+      entry.promise = RunStore.timelines(runs.map(r => r.id)).then((timelines) => {
+        entry.rows = positionStats(runs.map((r, i) => ({ ...r, timeline: timelines[i] || [] })), opts);
+        return entry.rows;
+      });
+      entry.promise.catch(() => { if (positionsCache.get(key) === entry) positionsCache.delete(key); });
+      positionsCache.set(key, entry);
+      // Keep the last few filters only.
+      if (positionsCache.size > 24) positionsCache.delete(positionsCache.keys().next().value);
+    }
+    return entry;
+  }
+
+  async function showPositions() {
+    const want = positionsWant;
+    if (!want) return;
+    const t = theme();
+    const c = chart('positions', els.positions);
+    if (positionsShown === want.key) {
+      c.hideLoading(); // left by a filter chosen and left again while loading
+      return;
+    }
+    const entry = positionRows(want.key, want.runs, want.opts);
+    let rows = entry.rows;
+    if (!rows) {
+      c.showLoading('default', { text: '', color: t.accent, maskColor: 'transparent' });
+      try {
+        rows = await entry.promise;
+      } catch (err) {
+        if (positionsWant !== want) return;
+        c.hideLoading();
+        positionsShown = null;
+        c.setOption({
+          graphic: [{
+            type: 'text', left: 'center', top: 'middle',
+            style: { text: `Couldn't read the runs on this device: ${err.message}`, fill: t.ink2, fontSize: 14, width: Math.max(200, els.positions.clientWidth - 40), overflow: 'break', textAlign: 'center' },
+          }],
+        }, true);
+        return;
+      }
+      // The filter changed while the timelines were read.
+      if (positionsWant !== want) return;
+      c.hideLoading();
+    }
+    positionsShown = want.key;
+    drawPositions(t, rows);
+  }
+
+  // Called with the filtered runs on every render; reads timelines only when
+  // the section is near the screen.
   function renderPositions(t, runs) {
-    const rows = positionStats(runs);
-    if (rows.length < 2) {
+    const def = SEQUENCES[seqId];
+    const bytes = !!(def && def.bytes);
+    // DOOM runs recorded before engine 2 have character positions, not
+    // value positions, so they are left out of this chart.
+    const usable = bytes ? runs.filter(r => (r.engine || 1) >= 2) : runs;
+    const newest = [...usable].sort((a, b) => b.startedAt - a.startedAt).slice(0, POSITIONS_MAX);
+    const key = `${seqId}|${mode}|${runs.length}`;
+    const cached = positionsCache.get(key);
+    // Runs with fewer than 2 digits typed give at most one position.
+    const empty = cached && cached.rows ? positionCount(cached.rows) < 2
+      : !newest.some(r => (summaryOf(r).typed || summaryOf(r).reached || 0) >= 2);
+    if (empty) {
+      positionsWant = null;
       els.positionsSection.hidden = true;
       return;
     }
     els.positionsSection.hidden = false;
-    const labels = rows.map(r => r.pos + 1);
+    positionsNote.hidden = runs.length <= POSITIONS_MAX;
+    positionsNote.textContent = `Based on the newest ${RunInfo.num(POSITIONS_MAX)} of ${RunInfo.num(runs.length)} runs.`;
+    // A new object each time, so a read started for an earlier filter or an
+    // earlier load of the runs doesn't draw.
+    positionsWant = { key, runs: newest, opts: { untilModeChange: mode !== 'all', bytes } };
+    if (positionsNear) showPositions();
+  }
+
+  function drawPositions(t, rows) {
+    const count = positionCount(rows);
+    if (count < 2) {
+      els.positionsSection.hidden = true;
+      return;
+    }
+    els.positionsSection.hidden = false;
+    // DOOM's positions are values, numbered and named as in its C source
+    // (rndtable[0] is the first value).
+    const def = SEQUENCES[seqId];
+    const bytes = !!(def && def.bytes);
+    const index = pos => (bytes ? pos + (def.firstTerm || 0) : pos + 1);
+    const name = pos => (bytes && def.termRef ? def.termRef(index(pos)) : `digit ${RunInfo.num(index(pos))}`);
+    const title = pos => (bytes && def.termRef ? name(pos) : `Digit ${RunInfo.num(index(pos))}`);
+    const valueAt = r => (bytes ? (def.bytes[r.pos] === undefined ? '' : String(def.bytes[r.pos])) : r.digit);
+    const labels = rows.map(r => (r.gap ? '…' : String(index(r.pos))));
     const tip = p => {
       const r = rows[p.dataIndex];
-      const name = `digit ${RunInfo.num(r.pos + 1)}`;
-      const lines = [`<b>Digit ${RunInfo.num(r.pos + 1)}</b>` + (r.digit ? `: ${r.digit}` : '')];
-      lines.push(`Wrong in ${r.wrong} of ${r.reached} ${r.reached === 1 ? 'run' : 'runs'} that got this far`);
-      if (r.pause != null) lines.push(`Median pause before ${name}: ${(r.pause / 1000).toFixed(1)} s`);
+      if (r.gap) {
+        return esc(r.from === r.to
+          ? `No run typed ${name(r.from)}`
+          : `No run typed ${bytes ? 'values' : 'digits'} ${RunInfo.num(index(r.from))} to ${RunInfo.num(index(r.to))}`);
+      }
+      const v = valueAt(r);
+      const lines = [`<b>${esc(title(r.pos))}</b>` + (v ? `: ${esc(v)}` : '')];
+      lines.push(esc(`Mistake in ${r.wrong} of ${r.reached} ${r.reached === 1 ? 'run' : 'runs'} that got this far`));
+      if (r.pause != null) lines.push(esc(`Median pause before ${name(r.pos)}: ${(r.pause / 1000).toFixed(1)} s`));
       return lines.join('<br>');
     };
-    const zoomEnd = rows.length > 200 ? Math.round(200 / rows.length * 100) : 100;
+    // Opens on the first 200 rows; the slider and the mouse wheel move along.
+    // In row numbers rather than percent, which rounds to nothing for a
+    // long run.
+    const zoom = { startValue: 0, endValue: Math.min(rows.length, 200) - 1 };
     const c = chart('positions', els.positions);
     c.setOption({
       ...baseOptions(t),
       tooltip: { ...baseOptions(t).tooltip, trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: ps => tip(ps[0]) },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       title: [
-        { text: 'Runs with a wrong digit at each position', left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
+        { text: 'Runs with a mistake at each position', left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
         { text: 'Median pause before each digit (seconds)', left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
       ],
       grid: [
@@ -478,21 +728,22 @@
         { type: 'value', gridIndex: 1, minInterval: 100, ...axisStyle(t), axisLabel: { color: t.ink2, formatter: v => (v / 1000).toFixed(1) } },
       ],
       dataZoom: [
-        { type: 'inside', xAxisIndex: [0, 1], start: 0, end: zoomEnd },
-        { type: 'slider', xAxisIndex: [0, 1], start: 0, end: zoomEnd, bottom: 4, height: 18,
+        { type: 'inside', xAxisIndex: [0, 1], ...zoom },
+        { type: 'slider', xAxisIndex: [0, 1], ...zoom, bottom: 4, height: 18,
           borderColor: t.grid, textStyle: { color: t.ink2 } },
       ],
       series: [
-        { type: 'bar', xAxisIndex: 0, yAxisIndex: 0, data: rows.map(r => r.wrong), barMaxWidth: 24,
+        { type: 'bar', xAxisIndex: 0, yAxisIndex: 0, data: rows.map(r => (r.gap ? null : r.wrong)), barMaxWidth: 24,
           itemStyle: { color: t.wrong, borderRadius: [4, 4, 0, 0] } },
-        { type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map(r => r.pause), barMaxWidth: 24,
+        { type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map(r => (r.gap ? null : r.pause)), barMaxWidth: 24,
           itemStyle: { color: t.accent, borderRadius: [4, 4, 0, 0] } },
       ],
     }, true);
-    const worst = rows.reduce((a, b) => (b.wrong > a.wrong ? b : a), rows[0]);
+    const worst = rows.reduce((a, b) => (!b.gap && b.wrong > a.wrong ? b : a), rows[0]);
+    const what = bytes ? 'values' : 'digits';
     els.positions.setAttribute('aria-label', worst.wrong
-      ? `Wrong digits and pauses at each of ${rows.length} digits. Most mistakes at digit ${worst.pos + 1}: ${worst.wrong}.`
-      : `Pauses at each of ${rows.length} digits. No wrong digits.`);
+      ? `Mistakes and pauses at each of ${count} ${what}. Most mistakes at ${name(worst.pos)}: ${worst.wrong}.`
+      : `Pauses at each of ${count} ${what}. No mistakes.`);
   }
 
   // ---- Runs table ----
@@ -507,11 +758,14 @@
     const newest = [...runs].sort((a, b) => b.startedAt - a.startedAt);
     els.runsHeading.textContent = `Runs (${RunInfo.num(newest.length)})`;
     const rows = newest.slice(0, runsShown).map(r => {
-      const s = r.summary;
+      const s = summaryOf(r);
       const tr = document.createElement('tr');
       const when = document.createElement('td');
       when.className = 'when';
-      when.innerHTML = `${RunInfo.dateText(r)}<br><span class="muted">${RunInfo.timeText(r)}</span>`;
+      const time = document.createElement('span');
+      time.className = 'muted';
+      time.textContent = RunInfo.timeText(r);
+      when.append(RunInfo.dateText(r), document.createElement('br'), time);
       const replay = document.createElement('td');
       const a = document.createElement('a');
       a.href = 'replay.html?id=' + encodeURIComponent(r.id);
@@ -519,12 +773,12 @@
       replay.append(a);
       tr.append(
         when,
-        cell(RunInfo.modeName(r.seq, r.mode)),
+        cell(modesText(r), 'mode'),
         cell(RunInfo.num(s.reached), 'n num'),
         cell(RunInfo.num(s.correct), 'n num wide'),
         cell(RunInfo.num(s.wrong), 'n num wide'),
         cell(RunInfo.clock(s.activeMs), 'n num'),
-        cell(END_LABEL[r.end] || r.end || '', 'wide'),
+        cell(RunInfo.endText(r), 'wide'),
         replay,
       );
       return tr;
@@ -571,8 +825,11 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       if (els.content.hidden) return;
-      renderDays(theme());
+      const t = theme();
+      renderDays(t);
       for (const c of Object.values(charts)) c.resize();
+      for (const name of ['progress', 'speed']) if (charts[name]) fitLegend(charts[name]);
+      if (speedEmpty) renderSpeed(t, filtered());
     }, 150);
   });
 
@@ -581,7 +838,7 @@
     if (seqId) e.currentTarget.href = 'index.html#' + encodeURIComponent(seqId);
   });
 
-  window.PiStats = { reload: load };
+  window.PiStats = { reload };
   // Which runs are shown depends on who is signed in.
   (window.PiAccount ? PiAccount.ready : Promise.resolve()).then(load, load);
 })();

@@ -16,8 +16,16 @@
 window.PiAccount = (() => {
   const DEV_API_KEY = 'pi-dev-api';
   const DEV_SESSION_KEY = 'pi-dev-session';
-  let session = null;   // {token, expiresAt, user: {id, email}}
+  // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
+  // sign-in; the server moves it later on each use, so the session is kept
+  // until the server answers 401.
+  let session = null;
   const listeners = new Set();
+  // A request fails when the server sends nothing for this long: no answer,
+  // or no more of the answer's body. Sending a request body gets extra time,
+  // at 25 KB a second (a 2 MB run gets 80 s more).
+  const TIMEOUT_MS = 30000;
+  const SEND_BYTES_PER_MS = 25;
 
   function devApi() {
     try { return localStorage.getItem(DEV_API_KEY); } catch (e) { return null; }
@@ -42,7 +50,6 @@ window.PiAccount = (() => {
     } catch (e) {
       session = null;
     }
-    if (session && session.expiresAt && session.expiresAt < Date.now()) session = null;
     return session;
   }
 
@@ -57,33 +64,92 @@ window.PiAccount = (() => {
     listeners.forEach(fn => fn(session));
   }
 
-  async function api(method, path, body) {
+  // Seconds from a Retry-After header (seconds, or an HTTP date), or null.
+  function retryAfterSecs(value) {
+    if (!value) return null;
+    const secs = Number(value);
+    if (Number.isFinite(secs)) return Math.max(0, secs);
+    const at = Date.parse(value);
+    return Number.isFinite(at) ? Math.max(0, (at - Date.now()) / 1000) : null;
+  }
+
+  // Reads a response body as text, calling onData each time part of it arrives.
+  async function readBody(res, onData) {
+    if (!res.body || !res.body.getReader) return res.text();
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      onData();
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  }
+
+  // One request to the server. Resolves with {status, data}. Rejects with an
+  // Error whose code is:
+  //   'no-server', 'offline', 'timeout' (see TIMEOUT_MS),
+  //   'stopped' (opts.signal was aborted), or
+  //   'http', with status, and limit (a 413's "limit") and retryAfter (seconds)
+  //   when the server sent them.
+  // opts.session: the session whose token is sent, by default the current one.
+  //   A sync sends the session it started with, whoever signs in meanwhile.
+  async function api(method, path, body, opts = {}) {
     const base = apiBase();
     if (!base) throw Object.assign(new Error('No server is set for this app'), { code: 'no-server' });
+    const sent = 'session' in opts ? opts.session : session;
     const headers = {};
-    if (session) headers.Authorization = 'Bearer ' + session.token;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    let res;
-    try {
-      res = await fetch(base.replace(/\/$/, '') + path, {
-        method,
-        headers,
-        body: body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body)),
-      });
-    } catch (e) {
-      throw Object.assign(new Error('No connection to the server'), { code: 'offline' });
+    if (sent) headers.Authorization = 'Bearer ' + sent.token;
+    const payload = body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body));
+    if (payload !== undefined) headers['Content-Type'] = 'application/json';
+
+    const ctrl = new AbortController();
+    const { signal } = opts;
+    const stop = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop);
     }
+    let timedOut = false;
+    let timer = null;
+    const giveUpIn = (ms) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
+    };
+    let res;
+    let text;
+    try {
+      giveUpIn(TIMEOUT_MS + (payload ? payload.length / SEND_BYTES_PER_MS : 0));
+      res = await fetch(base.replace(/\/$/, '') + path, { method, headers, body: payload, signal: ctrl.signal });
+      giveUpIn(TIMEOUT_MS);
+      text = await readBody(res, () => giveUpIn(TIMEOUT_MS));
+    } catch (e) {
+      if (signal && signal.aborted) throw Object.assign(new Error('Request stopped'), { code: 'stopped' });
+      if (timedOut) throw Object.assign(new Error('Connection to the server timed out'), { code: 'timeout' });
+      throw Object.assign(new Error('No connection to the server'), { code: 'offline' });
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', stop);
+    }
+
     let data = null;
-    const text = await res.text();
     if (text) { try { data = JSON.parse(text); } catch (e) { data = text; } }
-    if (res.status === 401 && session) {
+    if (res.status === 401 && sent && session && session.token === sent.token) {
       // The server no longer knows this session (expired or signed out
-      // elsewhere). The runs stay on this device.
+      // elsewhere). The runs stay on this device. A 401 for a session that
+      // has since been replaced leaves the new one alone.
       await saveSession(null);
     }
     if (!res.ok) {
       const msg = (data && data.error) || `${res.status} ${res.statusText}`;
-      throw Object.assign(new Error(msg), { code: 'http', status: res.status });
+      throw Object.assign(new Error(msg), {
+        code: 'http',
+        status: res.status,
+        limit: (data && data.limit) || null,
+        retryAfter: retryAfterSecs(res.headers.get('Retry-After')),
+      });
     }
     return { status: res.status, data };
   }
@@ -128,13 +194,17 @@ window.PiAccount = (() => {
   async function deleteAccount() {
     const uid = userId();
     await api('DELETE', '/v1/me');
+    if (PiNative.available) PiNative.call('signOut').catch(() => {});
+    // Signing out stops a running sync (PiSync stops when the session
+    // changes). Waiting for it to end means it can't write this account's
+    // runs or cursor back after they are deleted below.
+    await saveSession(null);
+    if (window.PiSync) await PiSync.idle();
     if (window.RunStore && uid) {
-      const runs = await RunStore.all();
+      const runs = await RunStore.summaries();
       for (const r of runs) if (r.owner === uid) await RunStore.delete(r.id);
     }
-    try { localStorage.removeItem('pi-sync-cursor:' + uid); } catch (e) { /* ignore */ }
-    if (PiNative.available) PiNative.call('signOut').catch(() => {});
-    await saveSession(null);
+    if (window.PiSync && uid) PiSync.forget(uid);
   }
 
   function userId() { return session && session.user ? session.user.id : null; }
@@ -144,98 +214,257 @@ window.PiAccount = (() => {
 
   return {
     ready, canSignIn, apiBase, api, userId, user, signIn, signInDev, signOut, deleteAccount,
+    // The current session object; a new object for each sign-in.
+    session: () => session,
     onChange(fn) { listeners.add(fn); },
   };
 })();
 
 window.PiSync = (() => {
   const LOCAL_FIELDS = ['owner', 'closed', 'savedAt', 'syncedAt', 'syncError'];
-  let running = null;
+  // After a 429 the sync waits for the server's Retry-After (1 to MAX_WAIT_S
+  // seconds) and sends the same request again, at most MAX_RETRIES times in a
+  // row. There is no limit per sync: a first sync of thousands of runs goes
+  // at the server's rate, and Sign out and Delete account stop it.
+  const MAX_WAIT_S = 60;
+  const MAX_RETRIES = 5;
+  let running = null;   // the promise of the sync under way
+  let current = null;   // that sync's {uid, session, ctrl, full}
   let again = false;
   let timer = null;
-  const status = { lastSyncAt: null, error: null, unsent: 0 };
+  // lastSyncAt, error, unsent and full describe the last sync of the user
+  // signed in now, and are cleared when the user changes.
+  //   full: 'runs' or 'bytes' when that sync stopped sending runs because
+  //     the account reached the server's limit on the number of runs or on
+  //     stored bytes; the runs stay unsent and go in a later sync.
+  //   running: a sync is under way.
+  //   changes: runs that sync has added to or removed from this device since
+  //     the page opened. The History page reads its runs again when this grows.
+  const status = { lastSyncAt: null, error: null, unsent: 0, full: null, running: false, changes: 0 };
+  let statusFor = null;   // the user id that status describes
   const listeners = new Set();
 
+  function notify() { listeners.forEach(fn => fn(status)); }
+
+  // The run as sent to the server. The server answers 200 to a run it has
+  // only when the bytes are the same, so the fields go in a fixed order:
+  // the timeline last, wherever the stored record has it (RunStore.update
+  // writes it last; the recorder adds fields such as modeSummary after it).
   function serverRecord(run) {
     const out = {};
-    for (const [k, v] of Object.entries(run)) if (!LOCAL_FIELDS.includes(k)) out[k] = v;
+    for (const [k, v] of Object.entries(run)) {
+      if (!LOCAL_FIELDS.includes(k) && k !== 'timeline') out[k] = v;
+    }
+    if (run.timeline !== undefined) out.timeline = run.timeline;
     return out;
   }
 
   function cursorKey(uid) { return 'pi-sync-cursor:' + uid; }
+  function epochKey(uid) { return 'pi-sync-epoch:' + uid; }
 
-  async function upload(uid) {
-    const runs = await RunStore.all();
-    const pending = runs.filter(r => r.owner === uid && r.closed && !r.syncedAt && !r.syncError);
-    for (const r of pending) {
+  function stopped() {
+    return Object.assign(new Error('Sync stopped: the signed-in account changed'), { code: 'stopped' });
+  }
+
+  // A sync keeps the session it started with: every request sends that
+  // session's token, and the sync stops (code 'stopped', not reported) as
+  // soon as another session replaces it. Checked before each request and
+  // when its answer arrives, before anything from it is stored.
+  function check(ctx) {
+    const s = PiAccount.session();
+    if (ctx.ctrl.signal.aborted || !s || s.token !== ctx.session.token) throw stopped();
+  }
+
+  function pause(ctx, ms) {
+    return new Promise((resolve, reject) => {
+      const { signal } = ctx.ctrl;
+      if (signal.aborted) { reject(stopped()); return; }
+      const abort = () => { clearTimeout(t); reject(stopped()); };
+      const t = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  }
+
+  // One request of a sync. After a 429 it waits and sends it again.
+  async function call(ctx, method, path, body) {
+    for (let retries = 0; ; retries++) {
+      check(ctx);
       try {
-        await PiAccount.api('PUT', '/v1/runs/' + encodeURIComponent(r.id), JSON.stringify(serverRecord(r)));
+        const res = await PiAccount.api(method, path, body, { session: ctx.session, signal: ctx.ctrl.signal });
+        check(ctx);
+        return res;
+      } catch (e) {
+        check(ctx);
+        if (e.status !== 429 || retries >= MAX_RETRIES) throw e;
+        const secs = Math.min(Math.max(e.retryAfter == null ? 1 : e.retryAfter, 1), MAX_WAIT_S);
+        await pause(ctx, secs * 1000);
+      }
+    }
+  }
+
+  // The server's epoch changes when its database is restored from a backup,
+  // which loses the runs it got after that backup. When the epoch differs
+  // from the one stored for this user, the user's runs are marked unsent and
+  // the cursor is removed, so this sync sends every run again (the server
+  // answers 200 for a run it still has) and downloads from the start.
+  // Returns true when it changed.
+  async function useEpoch(ctx, epoch) {
+    if (typeof epoch !== 'string' || !epoch) return false;
+    const key = epochKey(ctx.uid);
+    const stored = localStorage.getItem(key);
+    if (stored === epoch) return false;
+    if (stored !== null) {
+      await RunStore.update(r => {
+        if (r.owner !== ctx.uid || !r.syncedAt) return undefined;
+        r.syncedAt = null;
+        return r;
+      });
+      localStorage.removeItem(cursorKey(ctx.uid));
+    }
+    // Stored last, so a page closed halfway through does all this again.
+    localStorage.setItem(key, epoch);
+    return stored !== null;
+  }
+
+  // Sends this user's unsent finished runs. Resolves with null, or with the
+  // server's error that stopped the sending (a 429 after the retries, or a
+  // server error); the download still runs after that.
+  async function upload(ctx) {
+    const { uid } = ctx;
+    const runs = await RunStore.summaries();
+    const pending = runs.filter(r => r.owner === uid && r.closed && !r.syncedAt && !r.syncError);
+    for (const { id } of pending) {
+      check(ctx);
+      // The full record, timeline included, is read only to send it.
+      const r = await RunStore.get(id);
+      if (!r || r.owner !== uid || r.syncedAt || r.syncError) continue;
+      try {
+        await call(ctx, 'PUT', '/v1/runs/' + encodeURIComponent(r.id), JSON.stringify(serverRecord(r)));
         r.syncedAt = Date.now();
         await RunStore.put(r);
       } catch (e) {
+        if (e.code !== 'http') throw e;
+        if (e.status === 413 && (e.limit === 'runs' || e.limit === 'bytes')) {
+          // The account is full. This run and the rest stay unsent and go in
+          // a later sync, if the account has room by then.
+          ctx.full = e.limit;
+          return null;
+        }
         if (e.status === 409 || e.status === 400 || e.status === 413) {
-          // The server will never take this version of the run; keep it here.
+          // The server will never take this version of the run (a 413
+          // without "runs" or "bytes" is a run over the size limit). It stays
+          // here, with the server's reason.
           r.syncError = e.message;
           await RunStore.put(r);
         } else if (e.status === 410) {
           // Deleted from the account on another device.
           await RunStore.delete(r.id);
+          status.changes += 1;
         } else {
-          throw e;
+          return e;
         }
       }
     }
+    return null;
   }
 
-  async function download(uid) {
+  // Fetches the runs stored since this user's cursor. Resolves with true when
+  // the server's epoch changed (see useEpoch), before storing anything.
+  async function download(ctx) {
+    const { uid } = ctx;
     let cursor = Number(localStorage.getItem(cursorKey(uid)) || 0);
     for (;;) {
-      const { data } = await PiAccount.api('GET', `/v1/runs?after=${cursor}&limit=200`);
+      const { data } = await call(ctx, 'GET', `/v1/runs?after=${cursor}&limit=200`);
+      if (await useEpoch(ctx, data.epoch)) return true;
       for (const r of data.runs) {
         if (r.deleted) {
-          const local = await RunStore.get(r.id);
-          if (local && local.owner === uid) await RunStore.delete(r.id);
+          const local = await RunStore.summary(r.id);
+          if (local && local.owner === uid) {
+            await RunStore.delete(r.id);
+            status.changes += 1;
+          }
           continue;
         }
-        const local = await RunStore.get(r.id);
-        if (!local) await RunStore.put({ ...r, owner: uid, closed: true, syncedAt: Date.now() });
+        const local = await RunStore.summary(r.id);
+        if (!local) {
+          await RunStore.put({ ...r, owner: uid, closed: true, syncedAt: Date.now() });
+          status.changes += 1;
+        }
       }
       if (data.cursor != null) {
         cursor = data.cursor;
         localStorage.setItem(cursorKey(uid), String(cursor));
       }
-      if (!data.more) break;
+      if (!data.more) return false;
     }
   }
 
-  async function countUnsent(uid) {
-    const runs = await RunStore.all();
-    status.unsent = runs.filter(r => r.owner === uid && r.closed && !r.syncedAt).length;
+  async function unsentCount(uid) {
+    const runs = await RunStore.summaries();
+    return runs.filter(r => r.owner === uid && r.closed && !r.syncedAt).length;
   }
 
   async function run() {
+    const session = PiAccount.session();
     const uid = PiAccount.userId();
     if (!uid || !window.RunStore) return;
+    const ctx = { uid, session, ctrl: new AbortController(), full: null };
+    current = ctx;
+    let error = null;
     try {
-      await upload(uid);
-      await download(uid);
-      status.lastSyncAt = Date.now();
-      status.error = null;
+      const { data: me } = await call(ctx, 'GET', '/v1/me');
+      await useEpoch(ctx, me && me.epoch);
+      for (let pass = 1; ; pass++) {
+        ctx.full = null;
+        error = await upload(ctx);
+        // A new epoch seen during the download: send the runs again and
+        // download from the start, once.
+        if (!(await download(ctx)) || pass === 2) break;
+      }
     } catch (e) {
-      status.error = e.message;
+      error = e;
+    } finally {
+      current = null;
     }
-    await countUnsent(uid).catch(() => {});
-    listeners.forEach(fn => fn(status));
+    if (error && error.code === 'stopped') return;
+    let unsent = null;
+    try { unsent = await unsentCount(uid); } catch (e) { /* keep the last count */ }
+    try { check(ctx); } catch (e) { return; }   // status now describes another user
+    statusFor = uid;
+    status.full = ctx.full;
+    if (unsent !== null) status.unsent = unsent;
+    if (error) {
+      status.error = error.message;
+    } else {
+      status.error = null;
+      status.lastSyncAt = Date.now();
+    }
   }
 
   // One sync at a time; a request during a sync runs one more afterwards.
   function syncNow() {
     if (running) { again = true; return running; }
+    status.running = true;
     running = run().finally(() => {
       running = null;
-      if (again) { again = false; syncNow(); }
+      status.running = false;
+      if (again) { again = false; syncNow(); } else notify();
     });
+    notify();
     return running;
+  }
+
+  // Resolves once no sync is under way.
+  async function idle() {
+    while (running) await running.catch(() => {});
+  }
+
+  // Forgets what this device stored for syncing a deleted account.
+  function forget(uid) {
+    try {
+      localStorage.removeItem(cursorKey(uid));
+      localStorage.removeItem(epochKey(uid));
+    } catch (e) { /* ignore */ }
   }
 
   // After a run is closed, sync a moment later (several runs closed in quick
@@ -245,7 +474,19 @@ window.PiSync = (() => {
     timer = setTimeout(syncNow, 2000);
   }
 
+  // A sign-in, sign-out or account deletion stops the sync under way (its
+  // request in flight and any wait after a 429), and clears the status of
+  // the previous user.
+  PiAccount.onChange((s) => {
+    if (current && (!s || s.token !== current.session.token)) current.ctrl.abort();
+    const uid = PiAccount.userId();
+    if (uid !== statusFor) {
+      statusFor = uid;
+      Object.assign(status, { lastSyncAt: null, error: null, unsent: 0, full: null });
+    }
+  });
+
   PiAccount.ready.then(() => { if (PiAccount.userId()) syncNow(); });
 
-  return { syncNow, runClosed, status, serverRecord, onChange(fn) { listeners.add(fn); } };
+  return { syncNow, runClosed, idle, forget, status, serverRecord, onChange(fn) { listeners.add(fn); } };
 })();

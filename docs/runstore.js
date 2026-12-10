@@ -1,6 +1,12 @@
-// Run store: the runs this device has, in IndexedDB (database "pi-checker",
-// store "runs", keyed by run id). Shared by the game (record.js), the history
-// page (stats.js), the replay page and sync (sync.js).
+// Run store: the runs this device has, in IndexedDB (database "pi-checker").
+// Shared by the game (record.js), the History page (stats.js), the Replay
+// page (replay.js) and sync (sync.js).
+//
+// Two object stores, both keyed by run id and always written together:
+//   runs       the full records, timeline included
+//   summaries  the same records without their timelines, indexed by
+//              startedAt. History and sync read these, so opening History
+//              does not read every run's timeline.
 //
 // A stored run is the record described in pi-checker-android/DESIGN.md plus
 // fields only this device keeps:
@@ -9,79 +15,219 @@
 //   savedAt   wall clock ms of the last write
 //   syncedAt  wall clock ms the server confirmed it, or null
 //   syncError text of the last refusal from the server, or absent
+//
+// Every call returns a promise that settles when its transaction does: it
+// rejects when the transaction fails or is aborted, so no caller waits forever.
 'use strict';
 
 window.RunStore = (() => {
   const DB_NAME = 'pi-checker';
-  const STORE = 'runs';
+  // 1: runs only. 2: adds summaries, made from the runs on upgrade.
+  const VERSION = 2;
+  const RUNS = 'runs';
+  const SUMMARIES = 'summaries';
   let dbPromise = null;
+
+  // The run without its timeline.
+  function summaryOf(run) {
+    const summary = { ...run };
+    delete summary.timeline;
+    return summary;
+  }
+
+  function upgrade(db, t) {
+    if (!db.objectStoreNames.contains(RUNS)) {
+      db.createObjectStore(RUNS, { keyPath: 'id' }).createIndex('startedAt', 'startedAt');
+    }
+    if (!db.objectStoreNames.contains(SUMMARIES)) {
+      const summaries = db.createObjectStore(SUMMARIES, { keyPath: 'id' });
+      summaries.createIndex('startedAt', 'startedAt');
+      // Runs stored by version 1 get their summaries here, in the upgrade's
+      // own transaction, so no page ever sees a run without one.
+      t.objectStore(RUNS).openCursor().onsuccess = (e) => {
+        const cursor = e.target.result;
+        if (!cursor) return;
+        summaries.put(summaryOf(cursor.value));
+        cursor.continue();
+      };
+    }
+  }
 
   function open() {
     if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
+    const p = new Promise((resolve, reject) => {
       if (!window.indexedDB) { reject(new Error('IndexedDB is not available')); return; }
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => {
+      let req;
+      try {
+        req = indexedDB.open(DB_NAME, VERSION);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      let blocked = false;
+      req.onupgradeneeded = () => upgrade(req.result, req.transaction);
+      req.onsuccess = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(STORE)) {
-          const s = db.createObjectStore(STORE, { keyPath: 'id' });
-          s.createIndex('startedAt', 'startedAt');
-        }
+        // Opened after this call already failed (see onblocked): not needed.
+        if (blocked) { db.close(); return; }
+        // A newer version of the page in another tab wants to upgrade the
+        // database: close this connection so it can. The next call reopens.
+        db.onversionchange = () => {
+          db.close();
+          if (dbPromise === p) dbPromise = null;
+        };
+        db.onclose = () => { if (dbPromise === p) dbPromise = null; };
+        resolve(db);
       };
-      req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
-      req.onblocked = () => reject(new Error('The run store is open in an older version of this page'));
+      // Another tab has the database open with an older version of this page,
+      // which doesn't close it on request.
+      req.onblocked = () => {
+        blocked = true;
+        reject(new Error('An older version of Pi Checker is open in another tab. Close that tab, then reload this page.'));
+      };
     });
-    dbPromise.catch(() => { dbPromise = null; });
-    return dbPromise;
+    dbPromise = p;
+    p.catch(() => { if (dbPromise === p) dbPromise = null; });
+    return p;
   }
 
-  function tx(mode, fn) {
+  // Runs fn(t, fail) in one transaction on the named stores. fn may return a
+  // function that gives the result once the transaction has completed.
+  // Request callbacks inside fn call fail(err) instead of throwing.
+  function transact(stores, mode, fn) {
     return open().then(db => new Promise((resolve, reject) => {
-      const t = db.transaction(STORE, mode);
-      const store = t.objectStore(STORE);
-      let result;
-      const r = fn(store);
-      if (r) r.onsuccess = () => { result = r.result; };
-      t.oncomplete = () => resolve(result);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Run store write was cancelled'));
+      let t;
+      try {
+        t = db.transaction(stores, mode);
+      } catch (err) {
+        // The connection is closing; the next call opens a new one.
+        if (err && err.name === 'InvalidStateError') dbPromise = null;
+        reject(err);
+        return;
+      }
+      let result = null;
+      const fail = (err) => {
+        reject(err);
+        try { t.abort(); } catch (e) { /* already finished */ }
+      };
+      t.oncomplete = () => resolve(result ? result() : undefined);
+      // A failed request: its error is on the request; t.error is set only
+      // once the transaction has aborted.
+      t.onerror = (e) => reject((e && e.target && e.target.error) || t.error || new Error('The storage request failed'));
+      // Also covers aborts with no error event, such as running out of
+      // storage space when the transaction commits.
+      t.onabort = () => reject(t.error || new Error('The browser cancelled the storage request'));
+      try {
+        result = fn(t, fail) || null;
+      } catch (err) {
+        fail(err);
+      }
     }));
   }
 
+  function read(store, request) {
+    return transact([store], 'readonly', (t) => {
+      const req = request(t.objectStore(store));
+      return () => req.result;
+    });
+  }
+
   return {
+    // Saves a run: its full record and its summary. A run passed without a
+    // timeline keeps the timeline already stored for it.
     put(run) {
       run.savedAt = Date.now();
-      return tx('readwrite', s => s.put(run));
+      return transact([RUNS, SUMMARIES], 'readwrite', (t) => {
+        t.objectStore(SUMMARIES).put(summaryOf(run));
+        const runs = t.objectStore(RUNS);
+        if (run.timeline !== undefined) {
+          runs.put(run);
+          return;
+        }
+        runs.get(run.id).onsuccess = (e) => {
+          const old = e.target.result;
+          runs.put(old && old.timeline ? { ...run, timeline: old.timeline } : run);
+        };
+      });
     },
+
+    // One full record, timeline included, or undefined.
     get(id) {
-      return tx('readonly', s => s.get(id));
+      return read(RUNS, s => s.get(id));
     },
+
     delete(id) {
-      return tx('readwrite', s => s.delete(id));
+      return transact([RUNS, SUMMARIES], 'readwrite', (t) => {
+        t.objectStore(RUNS).delete(id);
+        t.objectStore(SUMMARIES).delete(id);
+      });
     },
-    // Every run, oldest first.
+
+    // One run without its timeline, or undefined.
+    summary(id) {
+      return read(SUMMARIES, s => s.get(id));
+    },
+
+    // Every run without its timeline, oldest first.
+    summaries() {
+      return read(SUMMARIES, s => s.index('startedAt').getAll());
+    },
+
+    // The timelines of the given runs, in the order of ids (null for a run
+    // not stored), read in one transaction.
+    timelines(ids) {
+      return transact([RUNS], 'readonly', (t) => {
+        const runs = t.objectStore(RUNS);
+        const out = ids.map(() => null);
+        ids.forEach((id, i) => {
+          runs.get(id).onsuccess = (e) => {
+            const run = e.target.result;
+            out[i] = (run && run.timeline) || null;
+          };
+        });
+        return () => out;
+      });
+    },
+
+    // Every full record, oldest first. This reads every timeline, so the
+    // pages don't use it; tests do.
     all() {
-      return tx('readonly', s => s.index('startedAt').getAll());
+      return read(RUNS, s => s.index('startedAt').getAll());
     },
-    // Applies fn to each stored run in one transaction; fn returns the changed
-    // run to write it back, or nothing to leave it.
+
+    // Applies fn to each stored run in one transaction. fn gets the run
+    // without its timeline and returns it, changed, to write it back, or
+    // returns nothing to leave it. Resolves with the number of runs changed.
     update(fn) {
-      return open().then(db => new Promise((resolve, reject) => {
-        const t = db.transaction(STORE, 'readwrite');
-        const store = t.objectStore(STORE);
+      return transact([RUNS, SUMMARIES], 'readwrite', (t, fail) => {
+        const runs = t.objectStore(RUNS);
         let changed = 0;
-        const req = store.openCursor();
+        const req = t.objectStore(SUMMARIES).openCursor();
         req.onsuccess = () => {
           const cursor = req.result;
           if (!cursor) return;
-          const next = fn(cursor.value);
-          if (next) { next.savedAt = Date.now(); cursor.update(next); changed += 1; }
+          let next;
+          try {
+            next = fn(cursor.value);
+          } catch (err) {
+            fail(err);
+            return;
+          }
+          if (next) {
+            next.savedAt = Date.now();
+            const summary = summaryOf(next);
+            cursor.update(summary);
+            runs.get(cursor.primaryKey).onsuccess = (e) => {
+              const full = e.target.result;
+              if (full) runs.put({ ...summary, timeline: full.timeline });
+            };
+            changed += 1;
+          }
           cursor.continue();
         };
-        t.oncomplete = () => resolve(changed);
-        t.onerror = () => reject(t.error);
-      }));
+        return () => changed;
+      });
     },
   };
 })();

@@ -34,6 +34,15 @@ test('runs made signed out join the account, reach the server and another device
   expect(synced).toBe(3);
   expect(await a.page.evaluate(() => PiSync.status.error)).toBeNull();
 
+  // The sync kept the server's epoch, from GET /v1/me and GET /v1/runs.
+  const epoch = await a.page.evaluate(async () => {
+    const { data } = await PiAccount.api('GET', '/v1/me');
+    const { data: page } = await PiAccount.api('GET', '/v1/runs?after=0&limit=1');
+    return { me: data.epoch, runs: page.epoch, stored: localStorage.getItem('pi-sync-epoch:' + PiAccount.userId()) };
+  });
+  expect(epoch.me).toMatch(/^[0-9a-f]{32}$/);
+  expect(epoch).toEqual({ me: epoch.me, runs: epoch.me, stored: epoch.me });
+
   // Sending the same runs again changes nothing on the server.
   const again = await a.page.evaluate(async () => {
     const [r] = await RunStore.all();
@@ -54,8 +63,11 @@ test('runs made signed out join the account, reach the server and another device
 
   // Deleting the account removes the runs from the server and this device,
   // and the other device's session stops working.
+  const uid = await a.page.evaluate(() => PiAccount.userId());
   await a.page.evaluate(() => PiAccount.deleteAccount());
   expect(await a.page.evaluate(() => RunStore.all().then(rs => rs.length))).toBe(0);
+  expect(await a.page.evaluate(u => [localStorage.getItem('pi-sync-cursor:' + u), localStorage.getItem('pi-sync-epoch:' + u)], uid))
+    .toEqual([null, null]);
   const bStatus = await b.page.evaluate(() => PiAccount.api('GET', '/v1/me').then(r => r.status, e => e.status));
   expect(bStatus).toBe(401);
   expect(await b.page.evaluate(() => PiAccount.userId())).toBeNull();

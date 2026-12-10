@@ -17,18 +17,32 @@
     return e;
   }
 
+  function runCount(n) {
+    return `${RunInfo.num(n)} ${n === 1 ? 'run' : 'runs'}`;
+  }
+
+  // The server's messages end with a full stop; this app's own don't.
+  function sentence(text) {
+    return /[.!?]$/.test(text) ? text : text + '.';
+  }
+
+  // The limit named in a 413 that stopped the last sync's uploads.
+  const FULL = {
+    runs: 'your account has reached its limit on the number of runs',
+    bytes: 'your account has reached its storage limit',
+  };
+
   function syncLine() {
     const s = PiSync.status;
-    if (s.error) {
-      return `${RunInfo.num(s.unsent)} ${s.unsent === 1 ? 'run' : 'runs'} not backed up yet. ${s.error}.`;
-    }
+    if (s.error) return `${runCount(s.unsent)} not backed up yet. ${sentence(s.error)}`;
     if (!s.lastSyncAt) return 'Checking the server…';
     const when = new Date(s.lastSyncAt);
     const today = when.toDateString() === new Date().toDateString();
     const at = new Intl.DateTimeFormat(undefined, today
       ? { hour: '2-digit', minute: '2-digit' }
       : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(when);
-    if (s.unsent) return `${RunInfo.num(s.unsent)} ${s.unsent === 1 ? 'run' : 'runs'} not backed up yet. Last sync ${at}.`;
+    if (s.full && s.unsent) return `${runCount(s.unsent)} not backed up: ${FULL[s.full]}. Last sync ${at}.`;
+    if (s.unsent) return `${runCount(s.unsent)} not backed up yet. Last sync ${at}.`;
     return `All runs backed up. Last sync ${at}.`;
   }
 
@@ -71,8 +85,14 @@
       parts.push(el('p', { className: 'account-line' }, 'Signed in as ', el('strong', { textContent: user.email })));
       parts.push(el('p', { className: 'section-note', textContent: syncLine() }));
       const row = el('div', { className: 'account-actions' });
-      const syncBtn = el('button', { type: 'button', className: 'btn', textContent: 'Sync now', disabled: busy });
-      syncBtn.addEventListener('click', () => act('sync', async () => { await PiSync.syncNow(); return ''; }));
+      // Sync now is off while a sync is under way, whatever started it. The
+      // other actions stay on: signing out or deleting the account stops the
+      // sync (see sync.js).
+      const syncBtn = el('button', { type: 'button', className: 'btn', textContent: 'Sync now', disabled: busy || PiSync.status.running });
+      syncBtn.addEventListener('click', () => {
+        message = '';
+        PiSync.syncNow();
+      });
       const out = el('button', { type: 'button', className: 'link-btn', textContent: 'Sign out', disabled: busy });
       out.addEventListener('click', () => act('sign out', async () => { await PiAccount.signOut(); return 'Signed out. Sign in again to see the runs in your account.'; }));
       const del = el('button', { type: 'button', className: 'link-btn danger', textContent: 'Delete account…', disabled: busy });
@@ -91,5 +111,10 @@
 
   PiAccount.ready.then(render);
   PiAccount.onChange(render);
-  PiSync.onChange(() => { render(); if (window.PiStats) PiStats.reload(); });
+  // PiSync calls this when a sync starts and when it ends; only an ended
+  // sync can have changed the runs.
+  PiSync.onChange((s) => {
+    render();
+    if (!s.running && window.PiStats) PiStats.reload();
+  });
 })();

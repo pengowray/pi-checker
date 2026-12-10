@@ -2060,7 +2060,13 @@ function computeByteStatuses(def) {
         full = true;
       }
     }
-    for (const te of tokenEntries) te.expected = reps ? reps.dec : null;
+    // valueIdx: the byte this value was scored against (record.js stores it as
+    // the value's position). It stays null on separators and on values not
+    // scored yet.
+    for (const te of tokenEntries) {
+      te.expected = reps ? reps.dec : null;
+      te.valueIdx = target;
+    }
     let resolvedRight = false;
     if (allSkipped) {
       paint('correct'); skippedValues++; resolvedRight = true; // grey via .skipped
@@ -2089,6 +2095,12 @@ function computeByteStatuses(def) {
     e.correctNoSkip = false;
     e.seqIdxAfter = i + 1;
     e.valueEnd = false;
+    // Both are set again by resolveValue when this entry's value is scored.
+    // Clearing missedValue here means a value that no longer matches the next
+    // byte (more digits typed after it was scored as missed) stops showing
+    // the missed value before it.
+    e.valueIdx = null;
+    e.missedValue = null;
 
     if (e.char === ' ') {
       // Separator commits the current value to its final colour and score.

@@ -79,3 +79,198 @@ test('a run left open by an earlier page is closed as left', async ({ page }) =>
   expect(run.end).toBe('left');
   expect(run.summary.typed).toBe(2);
 });
+
+// The sequence selector is in the settings dialog.
+async function setSequence(page, value) {
+  await page.locator('#settings-toggle').click();
+  await page.locator('#sequence').selectOption(value);
+  await page.locator('#settings-close').click();
+  await expect(page.locator('#settings-modal')).toBeHidden();
+}
+
+async function setPractice(page) {
+  await page.locator('#practice-switch').check();
+  await page.locator('#practice-switch').evaluate(el => el.blur());
+}
+
+// The run in progress, as written to the store.
+async function flushedRun(page) {
+  await page.evaluate(() => PiRecorder.flush());
+  const runs = await storedRuns(page);
+  expect(runs.length).toBe(1);
+  return runs[0];
+}
+
+// What the timeline says each entry finally showed: [char, state, pos, missed].
+function finalEntries(run) {
+  const out = [];
+  for (const ev of run.timeline) {
+    if (ev[1] === '+') out.push([ev[2], ev[3], ev[4], ev[5] || '']);
+    else if (ev[1] === '=') out[ev[2]] = [out[ev[2]][0], ev[3], ev[4], ev[5] || ''];
+    else if (ev[1] === '-') out.length = ev[2];
+  }
+  return out;
+}
+
+test('DOOM: positions, furthest value and streak count values, not characters', async ({ page }) => {
+  await setSequence(page, 'doom');
+  await page.keyboard.type('0 8 109 ');
+  const run = await flushedRun(page);
+  expect(run.engine).toBe(2);
+  expect(run.summary).toMatchObject({ correct: 3, wrong: 0, reached: 3, bestStreak: 3, typed: 3 });
+  // Separators have no position; a value's characters share its index.
+  expect(finalEntries(run).map(e => e[2])).toEqual([0, null, 1, null, 2, 2, 2, null]);
+});
+
+test('DOOM: wrong values reach nothing', async ({ page }) => {
+  await setPractice(page);
+  await setSequence(page, 'doom');
+  await page.keyboard.type('999 999 ');
+  const run = await flushedRun(page);
+  expect(run.summary).toMatchObject({ correct: 0, wrong: 2, reached: 0, bestStreak: 0, typed: 2 });
+});
+
+test('DOOM with delayed checking: values count as soon as the game scores them', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('pi-delayed-checking', '1'));
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await setPractice(page);
+  await setSequence(page, 'doom');
+  await page.keyboard.type('0 8 109 ');
+  const run = await flushedRun(page);
+  expect(run.summary).toMatchObject({ correct: 3, reached: 3, bestStreak: 3 });
+  expect(finalEntries(run).filter(e => e[0] !== ' ').map(e => e[1])).toEqual(['c', 'c', 'c', 'c', 'c']);
+});
+
+test('DOOM: a left-out value is recorded on the value typed after it', async ({ page }) => {
+  await setPractice(page);
+  await setSequence(page, 'doom');
+  await page.keyboard.type('0,109,'); // 8 left out
+  const run = await flushedRun(page);
+  expect(run.summary).toMatchObject({ correct: 2, missed: 1, reached: 3, bestStreak: 1, typed: 2 });
+  const entries = finalEntries(run);
+  expect(entries[2]).toEqual(['1', 'c', 2, '8']);
+  expect(entries[3]).toEqual(['0', 'c', 2, '']);
+});
+
+test('a hardcore run continued in practice keeps the hardcore part apart', async ({ page }) => {
+  await typeDigits(page, '14159');
+  await page.keyboard.press('0'); // wrong
+  await page.locator('#continue-btn').click();
+  await page.keyboard.press('Backspace');
+  await typeDigits(page, '26535');
+  let run = await flushedRun(page);
+  expect(run.mode).toBe('hardcore');
+  expect(run.modes).toEqual(['hardcore', 'practice']);
+  expect(run.modeSummary).toMatchObject({ correct: 5, wrong: 1, reached: 5 });
+  expect(run.summary).toMatchObject({ reached: 10 });
+  // Carrying on after the end: the run has not ended.
+  expect(run.end).toBe(null);
+  expect(run.endedAt).toBe(null);
+  expect(run.timeline.map(ev => ev[1]).join('')).toMatch(/^\+{6}e(=)*m/);
+
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await storedRuns(page))[0].closed).toBe(true);
+  run = (await storedRuns(page))[0];
+  expect(run.end).toBe('restart');
+  expect(run.modeSummary.reached).toBe(5);
+});
+
+test('bullet: the first digit\'s bonus is in the timeline', async ({ page }) => {
+  await page.locator('#settings-toggle').click();
+  await page.locator('.mode-selector .mode-option:has(input[value="bullet"])').click();
+  await page.locator('#settings-close').click();
+  await typeDigits(page, '1');
+  const run = await flushedRun(page);
+  const budget = await page.evaluate(() => state.bulletBudget);
+  const start = await page.evaluate(() => state.bulletStartSeconds);
+  expect(budget).not.toBe(start);
+  expect(run.timeline.map(ev => ev[1]).slice(0, 2)).toEqual(['+', '$']);
+  expect(run.timeline[1][2]).toBe(budget);
+});
+
+test('time the device slept is in the timeline', async ({ page }) => {
+  await typeDigits(page, '14');
+  // performance.now() stops while asleep; the wall clock moves on 5 minutes.
+  await page.evaluate(() => {
+    const real = Date.now.bind(Date);
+    Date.now = () => real() + 300000;
+  });
+  await typeDigits(page, '1');
+  const run = await flushedRun(page);
+  const times = run.timeline.map(ev => ev[0]);
+  expect(times[2] - times[1]).toBeGreaterThanOrEqual(300000);
+  expect([...times].sort((a, b) => a - b)).toEqual(times);
+});
+
+test('a run open in another tab is not closed as left', async ({ page, context }) => {
+  await typeDigits(page, '14');
+  await page.evaluate(() => PiRecorder.flush());
+  const other = await context.newPage();
+  await other.goto('/');
+  await other.evaluate(() => PiRecorder.ready);
+  let [run] = await storedRuns(other);
+  expect(run.closed).toBe(false);
+  expect(run.end).toBe(null);
+
+  // Once its page is gone, the next game page closes it.
+  await page.close();
+  await other.reload();
+  await other.evaluate(() => PiRecorder.ready);
+  [run] = await storedRuns(other);
+  expect(run.closed).toBe(true);
+  expect(run.end).toBe('left');
+});
+
+test('the last write of a run is tried again when it fails', async ({ page }) => {
+  await setPractice(page);
+  await typeDigits(page, '14');
+  await page.evaluate(() => {
+    const put = RunStore.put.bind(RunStore);
+    let failed = false;
+    RunStore.put = (r) => {
+      if (r.closed && !failed) { failed = true; return Promise.reject(new Error('test failure')); }
+      return put(r);
+    };
+  });
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await storedRuns(page)).map(r => [r.closed, r.end])).toEqual([[true, 'restart']]);
+});
+
+test('a run ended by changing the sequence keeps its own sequence\'s counting', async ({ page }) => {
+  page.on('dialog', d => d.accept()); // "Switching sequence will reset your current progress."
+  await setPractice(page);
+  await setSequence(page, 'doom');
+  await page.keyboard.type('0 8 109 ');
+  await setSequence(page, 'pi');
+  await typeDigits(page, '14159');
+  await setSequence(page, 'doom');
+  await expect.poll(async () => (await storedRuns(page)).filter(r => r.closed).length).toBe(2);
+  const runs = await storedRuns(page);
+  const doom = runs.find(r => r.seq === 'doom');
+  const pi = runs.find(r => r.seq === 'pi');
+  expect(doom.summary).toMatchObject({ correct: 3, reached: 3, typed: 3 });
+  expect(finalEntries(doom).map(e => e[2])).toEqual([0, null, 1, null, 2, 2, 2, null]);
+  expect(pi.summary).toMatchObject({ correct: 5, reached: 5, typed: 5 });
+});
+
+test('without Web Locks, a game page closes every run left open', async ({ page, context }) => {
+  await typeDigits(page, '14');
+  await page.evaluate(() => PiRecorder.flush());
+  const other = await context.newPage();
+  await other.addInitScript(() => Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined }));
+  await other.goto('/');
+  await other.evaluate(() => PiRecorder.ready);
+  const [run] = await storedRuns(other);
+  expect(run.closed).toBe(true);
+  expect(run.end).toBe('left');
+});
+
+test('the sequence data of a run is the data it is scored against once the long digits arrive', async ({ page }) => {
+  await typeDigits(page, '14');
+  // As when long/pi.js arrives after the run began.
+  const len = await page.evaluate(() => { SEQUENCES.pi.digits += '0123'; return SEQUENCES.pi.digits.length; });
+  await typeDigits(page, '1');
+  const run = await flushedRun(page);
+  expect(run.seqData.len).toBe(len);
+});

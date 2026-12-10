@@ -139,3 +139,61 @@ test('a missing or unknown run id shows a message and a way back', async ({ page
   await expect(page.locator('#missing-text')).toHaveText('No run chosen.');
   await expect(page.getByRole('link', { name: '← History' })).toHaveAttribute('href', 'stats.html');
 });
+
+test('DOOM: counts values, shows a left-out value, and names the expected value', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await page.locator('#practice-switch').check();
+  await page.locator('#practice-switch').evaluate(el => el.blur());
+  await page.locator('#settings-toggle').click();
+  await page.locator('#sequence').selectOption('doom');
+  await page.locator('#settings-close').click();
+  // 0, then 109 with 8 left out, then a wrong 111 where 220 goes.
+  await page.keyboard.type('0,109,111,');
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await page.evaluate(() => RunStore.all())).map(r => r.closed)).toEqual([true]);
+  const id = await page.evaluate(async () => (await RunStore.all())[0].id);
+
+  await page.goto('/replay.html?id=' + encodeURIComponent(id));
+  await page.evaluate(() => PiReplay.seek(PiReplay.total));
+  await expect(page.locator('#stat-correct')).toHaveText('2');
+  await expect(page.locator('#stat-wrong')).toHaveText('1');
+  await expect(page.locator('#stat-missed')).toHaveText('1');
+  // The left-out 8, then a separator, before 109.
+  await expect(page.locator('#user-digits .missed-marker')).toHaveText(['8', ' ']);
+  await expect(page.locator('#user-digits .digit.wrong').first()).toHaveAttribute('title', 'expected 220');
+});
+
+test('DOOM: a run recorded before engine 2 still plays, counted by value', async ({ page }) => {
+  await page.goto('/replay.html');
+  // Engine 1 gave each character its index as the position.
+  await page.evaluate(() => RunStore.put({
+    id: 'doom-v1', v: 1, engine: 1, client: 'test', startedAt: Date.now(), endedAt: Date.now(), tz: 0,
+    seq: 'doom', seqOffset: 0, mode: 'practice', settings: {}, end: 'restart',
+    summary: { typed: 4, correct: 2, wrong: 0, fixed: 0, missed: 0, skipped: 0, reached: 4, bestStreak: 4, activeMs: 1000 },
+    timeline: [
+      [0, '+', '0', 'p', 0], [100, '+', ' ', 'c', 1], [100, '=', 0, 'c', 0],
+      [200, '+', '8', 'p', 2], [300, '+', ' ', 'c', 3], [300, '=', 2, 'c', 2],
+      [400, 'e', 'restart'],
+    ],
+  }));
+  await page.goto('/replay.html?id=doom-v1');
+  await page.evaluate(() => PiReplay.seek(PiReplay.total));
+  await expect(page.locator('#stat-correct')).toHaveText('2');
+  await expect(page.locator('#stat-wrong')).toHaveText('—');
+});
+
+test('a run continued in practice names both modes, and a run not ended says so', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await typeDigits(page, '14159');
+  await page.keyboard.press('0');
+  await page.locator('#continue-btn').click();
+  await typeDigits(page, '9');
+  await page.evaluate(() => PiRecorder.flush());
+  const id = await page.evaluate(async () => (await RunStore.all())[0].id);
+  await page.goto('/replay.html?id=' + encodeURIComponent(id));
+  await expect(page.locator('#run-what')).toHaveText('π (pi) · Hardcore, then Practice');
+  await expect(page).toHaveTitle('Replay: π (pi), Hardcore, then Practice · Pi Checker');
+  await expect(page.locator('#run-when')).toContainText('· In progress');
+});

@@ -23,3 +23,6 @@ node_modules/
 
 # Download cache for scripts/build_digits.py
 /scripts/.cache/
+
+# Syncthing conflict copies
+*.sync-conflict-*

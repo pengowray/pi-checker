@@ -40,6 +40,28 @@ window.PiNative = (() => {
   return { available: !!app, call };
 })();
 
+// The app paints the strips behind the status and navigation bars in the
+// page's background colour. Each page sets data-theme on <html> before this
+// file loads, and the game changes it when the player picks another theme.
+// So send the theme once now, again whenever data-theme changes, and again
+// when the page comes back from the back/forward cache (another page may have
+// set the bars since). A failed call only leaves the bars in their old
+// colours, so errors are ignored.
+if (PiNative.available) {
+  const root = document.documentElement;
+  let sent = null;
+  const sendTheme = (always) => {
+    const dark = root.getAttribute('data-theme') === 'dark';
+    if (!always && dark === sent) return;
+    sent = dark;
+    PiNative.call('theme', { dark }).catch(() => {});
+  };
+  sendTheme(true);
+  new MutationObserver(() => sendTheme(false))
+    .observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) sendTheme(true); });
+}
+
 // The app's version and the server it sends runs to. record.js reads
 // PiPlatform.client when a run starts.
 window.PiPlatform = { client: null, apiBase: null };
