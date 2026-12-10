@@ -781,7 +781,7 @@
   }
   RunStore.get(id).then((r) => {
     if (!r) {
-      showMissing('Run not found in this browser. Runs are saved only in the browser where they were played.');
+      showMissing('Run not found on this device.');
       return;
     }
     setup(r);
