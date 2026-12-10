@@ -55,7 +55,21 @@ a.best-run { color: var(--accent); }
   border-radius: 10px;
   padding: 0.5rem;
 }
-.chart-tall { height: 420px; }
+/* Errors by digit and Time taken by digit: short enough that both fit in
+   one phone screen (390 x 844) with their headings, so a zoom shows in both.
+   The time chart is taller by the slider under its plot. */
+.chart-errors { height: 210px; }
+.chart-times { height: 250px; }
+#positions-error, #times-error { margin: 0; }
+/* The line under each of those headings: the same look as .section-note.
+   The sentence that says which runs are counted is a .section-note span
+   inside it, so it reads as part of the same line and can be hidden on its
+   own (tests/runstore.spec.js finds it by that class). */
+.chart-note {
+  margin: -0.3rem 0 0.6rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
 
 .table-wrap { position: relative; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .runs-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }

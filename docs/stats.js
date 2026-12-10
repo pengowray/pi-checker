@@ -16,13 +16,27 @@
     progress: document.getElementById('chart-progress'),
     speed: document.getElementById('chart-speed'),
     days: document.getElementById('chart-days'),
+    // Errors by digit, and Time taken by digit below it. Under each heading
+    // a caption: what the chart shows (desc), then which runs it counts
+    // (note, hidden when it counts every run of the filter).
     positionsSection: document.getElementById('positions-section'),
+    positionsCaption: document.getElementById('positions-caption'),
+    positionsDesc: document.getElementById('positions-desc'),
+    positionsNote: document.getElementById('positions-note'),
+    positionsError: document.getElementById('positions-error'),
     positions: document.getElementById('chart-positions'),
+    timesSection: document.getElementById('times-section'),
+    timesCaption: document.getElementById('times-caption'),
+    timesDesc: document.getElementById('times-desc'),
+    timesNote: document.getElementById('times-note'),
+    timesError: document.getElementById('times-error'),
+    times: document.getElementById('chart-times'),
     runsHeading: document.getElementById('runs-heading'),
     // Headings that name what a position is: digit, or value (DOOM).
     progressHeading: document.getElementById('progress-heading'),
     speedNote: document.getElementById('speed-note'),
     positionsHeading: document.getElementById('positions-heading'),
+    timesHeading: document.getElementById('times-heading'),
     furthestHeading: document.getElementById('furthest-heading'),
     runsBody: document.querySelector('#runs-table tbody'),
     runsMore: document.getElementById('runs-more'),
@@ -129,8 +143,8 @@
     return `${owner()}|${window.PiSync ? PiSync.status.changes : 0}`;
   }
 
-  // Reads the runs' summaries (no timelines; the positions chart reads those
-  // itself) and shows them.
+  // Reads the runs' summaries (no timelines; the errors and time taken
+  // charts read those themselves) and shows them.
   async function load() {
     const key = loadKey();
     const n = ++loads;
@@ -140,7 +154,7 @@
     } catch (err) {
       if (n !== loads) return;
       loadedFor = null;
-      showEmpty(`Couldn't read the runs on this device: ${err.message}`, true);
+      showEmpty(`Couldn't read the runs on this device: ${sentence(err.message)}`, true);
       return;
     }
     if (n !== loads) return; // a later load is under way
@@ -155,8 +169,9 @@
   // typed, when a skip-ahead, a skipped DOOM value or a paste began the run
   // (record.js no longer splits such a run; DESIGN.md, "Record"). Their first
   // part has modeSummary.typed 0, and they count as played in the mode after
-  // the change. History's positions chart and Replay's runModes use the same
-  // rule: a run is split at its "m" only when it keeps a modeSummary.
+  // the change. History's errors and time taken charts and Replay's runModes
+  // use the same rule: a run is split at its "m" only when it keeps a
+  // modeSummary.
   function typedMode(r) {
     const first = r.modeSummary;
     if (!first || first.typed || !Array.isArray(r.modes) || r.modes.length < 2) return r;
@@ -178,6 +193,14 @@
     els.empty.hidden = false;
     els.empty.textContent = text;
     if (reload) els.empty.append(' ', reloadButton());
+  }
+
+  // An error's message as given, with a full stop added if it has none, so
+  // that the Reload after it starts a new sentence. RunStore's own messages
+  // and the browser's differ in this.
+  function sentence(text) {
+    const s = String(text || '').trim();
+    return !s || /[.!?]$/.test(s) ? s : `${s}.`;
   }
 
   function reloadButton() {
@@ -214,9 +237,9 @@
     return RunInfo.unit(seqId, n);
   }
 
-  // The x-axis of the mistakes and pauses chart: "digit", or "position" for
-  // DOOM, whose values are numbers from 0 to 255 ("value 4" would read as
-  // the number 4).
+  // The x-axis of the errors and time taken charts: "digit", or "position"
+  // for DOOM, whose values are numbers from 0 to 255 ("value 4" would read
+  // as the number 4).
   function axisWord(n = 1) {
     if (!RunInfo.isBytes(seqId)) return unit(n);
     return n === 1 ? 'position' : 'positions';
@@ -513,8 +536,9 @@
   }
 
   // From the timelines: for each sequence position, how many runs reached
-  // it, how many had a mistake there (a wrong digit, or a digit found left
-  // out), the median pause before it was typed, and the correct digit.
+  // it, how many had an error there (a wrong digit, or a digit found left
+  // out), the median pause before it was typed, whether any run typed it
+  // (rather than only having it found left out), and the correct digit.
   //
   // Each entry counts once, with the last state the timeline gave it before
   // it was erased or the run ended. So a digit shown wrong only until the
@@ -532,6 +556,7 @@
     const reachedBy = new Map();
     const wrongIn = new Map();
     const pauses = new Map();
+    const typed = new Set();
     const digit = new Map();
     const bump = (m, p) => m.set(p, (m.get(p) || 0) + 1);
     for (const r of runs) {
@@ -542,6 +567,7 @@
       const settle = (e) => {
         if (e.pos == null || e.code[0] === 'p' || e.code.includes('s')) return;
         reached.add(e.pos);
+        typed.add(e.pos);
         if (e.code[0] === 'w') wrong.add(e.pos);
         else if (e.code[0] === 'c' && !opts.bytes && !digit.has(e.pos)) digit.set(e.pos, e.char);
         if (e.gap != null) {
@@ -597,7 +623,7 @@
     let prev = null;
     for (const p of [...reachedBy.keys()].sort((a, b) => a - b)) {
       if (prev !== null && p > prev + 1) rows.push({ gap: true, from: prev + 1, to: p - 1 });
-      rows.push({ pos: p, reached: reachedBy.get(p), wrong: wrongIn.get(p) || 0, pause: median(pauses.get(p)), digit: digit.get(p) });
+      rows.push({ pos: p, reached: reachedBy.get(p), wrong: wrongIn.get(p) || 0, pause: median(pauses.get(p)), typed: typed.has(p), digit: digit.get(p) });
       prev = p;
     }
     return rows;
@@ -610,25 +636,25 @@
     return n;
   }
 
-  // The positions chart is the only part of the page that needs timelines.
-  // They are read when the section comes near the screen, for the newest
-  // POSITIONS_MAX runs of the filter, and the rows made from them are kept
-  // per sequence, mode and number of runs, so going back to a filter shown
-  // before reads nothing.
+  // Errors by digit and Time taken by digit are the only parts of the page
+  // that need timelines. Both charts are drawn from the same rows, made from
+  // the timelines of the newest POSITIONS_MAX runs of the filter, read when
+  // either section comes near the screen. The rows are kept per sequence,
+  // mode and number of runs, so going back to a filter shown before reads
+  // nothing. The two sections are shown and hidden together.
   const POSITIONS_MAX = 300;
+  // Both charts open on this many rows, and only with more rows than this
+  // is there a slider to move along them.
+  const ZOOM_ROWS = 200;
   const positionsCache = new Map(); // key -> {promise, rows}
   let positionsWant = null;         // {key, runs} for the current filter
-  let positionsShown = null;        // key of the rows the chart shows
-  let positionsNear = false;        // whether the section is near the screen
+  let positionsShown = null;        // key of the rows the charts show
+  let positionsNear = false;        // whether the sections are near the screen
 
-  // The note under the chart's heading that says when the chart counts only
-  // the newest runs. (It could move into stats.html, as the speed chart's
-  // note is.)
-  const positionsNote = document.createElement('p');
-  positionsNote.className = 'section-note';
-  positionsNote.hidden = true;
-  els.positions.before(positionsNote);
-
+  // Only the Errors section is watched: Time taken is directly under it,
+  // within the 300 px margin. Neither section is hidden while a read error
+  // shows; a section shown again would count as coming near the screen and
+  // start another read at once.
   if ('IntersectionObserver' in window) {
     new IntersectionObserver((entries) => {
       positionsNear = entries[entries.length - 1].isIntersecting;
@@ -659,31 +685,59 @@
     return entry;
   }
 
+  // [errors chart, time taken chart]
+  function positionCharts() {
+    return [chart('positions', els.positions), chart('times', els.times)];
+  }
+
+  function showPositionSections(show) {
+    els.positionsSection.hidden = !show;
+    els.timesSection.hidden = !show;
+  }
+
+  // When the timelines can't be read, each section keeps its heading and
+  // shows the message, with Reload, in place of its caption and chart, so
+  // each reads on its own. err null: the charts again.
+  function positionsError(err) {
+    const text = err ? `Couldn't read the ${unit(2)} typed in these runs: ${sentence(err.message)}` : '';
+    for (const [message, caption, box] of [
+      [els.positionsError, els.positionsCaption, els.positions],
+      [els.timesError, els.timesCaption, els.times],
+    ]) {
+      message.hidden = !err;
+      caption.hidden = !!err;
+      box.hidden = !!err;
+      if (err) {
+        message.textContent = text;
+        message.append(' ', reloadButton());
+      }
+    }
+    if (!err) return;
+    mirrored.clear();
+    for (const name of ['positions', 'times']) if (charts[name]) charts[name].clear();
+  }
+
   async function showPositions() {
     const want = positionsWant;
     if (!want) return;
     const t = theme();
-    const c = chart('positions', els.positions);
+    const cs = positionCharts();
     if (positionsShown === want.key) {
-      c.hideLoading(); // left by a filter chosen and left again while loading
+      for (const c of cs) c.hideLoading(); // left by a filter chosen and left again while loading
       return;
     }
     const entry = positionRows(want.key, want.runs, want.opts);
     let rows = entry.rows;
     if (!rows) {
-      c.showLoading('default', { text: '', color: t.accent, maskColor: 'transparent' });
+      positionsError(null); // reading again after an error
+      for (const c of cs) c.showLoading('default', { text: '', color: t.accent, maskColor: 'transparent' });
       try {
         rows = await entry.promise;
       } catch (err) {
         if (positionsWant !== want) return;
-        c.hideLoading();
+        for (const c of cs) c.hideLoading();
         positionsShown = null;
-        c.setOption({
-          graphic: [{
-            type: 'text', left: 'center', top: 'middle',
-            style: { text: `Couldn't read the runs on this device: ${err.message}`, fill: t.ink2, fontSize: 14, width: Math.max(200, els.positions.clientWidth - 40), overflow: 'break', textAlign: 'center' },
-          }],
-        }, true);
+        positionsError(err);
         return;
       }
       // The filter changed while the timelines were read.
@@ -691,18 +745,18 @@
     }
     // Also clears a spinner left by a filter chosen and left again while
     // its timelines were read.
-    c.hideLoading();
+    for (const c of cs) c.hideLoading();
     positionsShown = want.key;
-    drawPositions(t, rows);
+    drawPositions(t, rows, want.runs.length);
   }
 
   // Called with the filtered runs on every render; reads timelines only when
-  // the section is near the screen.
+  // the sections are near the screen.
   function renderPositions(t, runs) {
     const def = SEQUENCES[seqId];
     const bytes = !!(def && def.bytes);
     // DOOM runs recorded before engine 2 have character positions, not
-    // value positions, so they are left out of this chart.
+    // value positions, so they are left out of these charts.
     const usable = bytes ? runs.filter(r => (r.engine || 1) >= 2) : runs;
     const newest = [...usable].sort((a, b) => b.startedAt - a.startedAt).slice(0, POSITIONS_MAX);
     const key = `${seqId}|${mode}|${runs.length}`;
@@ -712,30 +766,37 @@
       : !newest.some(r => (summaryOf(r).typed || summaryOf(r).reached || 0) >= 2);
     if (empty) {
       positionsWant = null;
-      els.positionsSection.hidden = true;
+      showPositionSections(false);
       return;
     }
-    els.positionsSection.hidden = false;
-    // Says when the chart counts fewer runs than the filter has: only the
-    // newest, or (DOOM) not the runs recorded before engine 2.
+    showPositionSections(true);
+    positionsError(null);
+    // Says when the charts count fewer runs than the filter has: only the
+    // newest, or (DOOM) not the runs recorded before engine 2. Both sections
+    // say it, so that each chart can be read without the other.
     const old = runs.length - usable.length;
     const capped = newest.length < usable.length;
-    positionsNote.hidden = !old && !capped;
-    positionsNote.textContent = `Based on ${capped ? 'the newest ' : ''}${RunInfo.num(newest.length)} of ${RunInfo.num(runs.length)} runs.` +
-      (old ? ` ${RunInfo.num(old)} ${old === 1 ? 'run' : 'runs'} recorded by an older version of Pi Checker ${old === 1 ? 'is' : 'are'} left out.` : '');
+    const based = !old && !capped ? ''
+      : `Based on ${capped ? 'the newest ' : ''}${RunInfo.num(newest.length)} of ${RunInfo.num(runs.length)} runs.` +
+        (old ? ` ${RunInfo.num(old)} ${old === 1 ? 'run' : 'runs'} recorded by an older version of Pi Checker ${old === 1 ? 'is' : 'are'} left out.` : '');
+    for (const note of [els.positionsNote, els.timesNote]) {
+      note.hidden = !based;
+      note.textContent = based;
+    }
     // A new object each time, so a read started for an earlier filter or an
     // earlier load of the runs doesn't draw.
     positionsWant = { key, runs: newest, opts: { untilModeChange: mode !== 'all', bytes } };
     if (positionsNear) showPositions();
   }
 
-  function drawPositions(t, rows) {
+  // runCount: how many runs the rows were made from.
+  function drawPositions(t, rows, runCount) {
     const count = positionCount(rows);
     if (count < 2) {
-      els.positionsSection.hidden = true;
+      showPositionSections(false);
       return;
     }
-    els.positionsSection.hidden = false;
+    showPositionSections(true);
     // Positions are numbered from 1, as the tiles and the Runs table count
     // them: digit 1 is the first one after the integer part ("3." of π),
     // position 1 is DOOM's first value. DOOM's values are numbers too, so
@@ -744,91 +805,202 @@
     // (position 1 is rndtable[0]).
     const def = SEQUENCES[seqId];
     const bytes = !!(def && def.bytes);
+    const num = RunInfo.num;
     const index = pos => pos + 1;
     const cName = pos => (bytes && def.termRef ? def.termRef(pos + (def.firstTerm || 0)) : '');
-    const name = pos => `${axisWord()} ${RunInfo.num(index(pos))}` + (cName(pos) ? ` (${cName(pos)})` : '');
+    // "digit 37"; "position 4 (rndtable[3])" for DOOM.
+    const short = pos => `${axisWord()} ${num(index(pos))}`;
+    const name = pos => short(pos) + (cName(pos) ? ` (${cName(pos)})` : '');
     const title = pos => name(pos).replace(/^./, c => c.toUpperCase());
     const valueAt = r => (bytes ? (def.bytes[r.pos] === undefined ? '' : String(def.bytes[r.pos])) : r.digit);
     const labels = rows.map(r => (r.gap ? '…' : String(index(r.pos))));
     // What no run typed: "digit 3", or "the value at position 3" (DOOM).
     const untyped = (from, to) => {
-      const at = from === to ? RunInfo.num(index(from)) : `${RunInfo.num(index(from))} to ${RunInfo.num(index(to))}`;
+      const at = from === to ? num(index(from)) : `${num(index(from))} to ${num(index(to))}`;
       const names = cName(from) ? ` (${from === to ? cName(from) : `${cName(from)} to ${cName(to)}`})` : '';
       if (!bytes) return `${unit(from === to ? 1 : 2)} ${at}${names}`;
       return `${from === to ? 'the value at position' : 'the values at positions'} ${at}${names}`;
     };
-    const tip = p => {
-      const r = rows[p.dataIndex];
+    const runsWord = n => (n === 1 ? 'run' : 'runs');
+    const seconds = ms => `${(ms / 1000).toFixed(1)} s`;
+    // "Error in 2 of the 38 runs that reached digit 37".
+    const errorLine = (r) => {
+      const of = `the ${num(r.reached)} ${runsWord(r.reached)} that reached ${short(r.pos)}`;
+      if (!r.wrong) return `No ${r.reached === 1 ? 'error' : 'errors'} in ${of}`;
+      return `Error in ${r.reached === 1 ? '' : `${num(r.wrong)} of `}${of}`;
+    };
+    // DOOM measures the time from the separator to a value's first digit.
+    // No time is measured for the first key a run typed (nothing was typed
+    // before it), or for a position only ever found left out.
+    const timeName = bytes ? 'Median time taken to start typing' : 'Median time taken';
+    const timeLine = r => (r.pause != null ? `${timeName}: ${seconds(r.pause)}`
+      : `Time taken: not measured for ${r.typed ? `the first ${unit()} typed in a run` : `a missed ${unit()}`}`);
+    // Both charts' tooltips name the position and its value the same way
+    // and give both figures, the chart's own first.
+    const tip = (i, own) => {
+      const r = rows[i];
       if (r.gap) return esc(`No run typed ${untyped(r.from, r.to)}`);
       const v = valueAt(r);
-      const lines = [`<b>${esc(title(r.pos))}</b>` + (v ? `: ${esc(v)}` : '')];
-      lines.push(esc(`Mistake in ${r.wrong} of ${r.reached} ${r.reached === 1 ? 'run' : 'runs'} that got this far`));
-      if (r.pause != null) lines.push(esc(`Median pause before ${name(r.pos)}: ${(r.pause / 1000).toFixed(1)} s`));
-      return lines.join('<br>');
+      const lines = own === 'times' ? [timeLine(r), errorLine(r)] : [errorLine(r), timeLine(r)];
+      return [`<b>${esc(title(r.pos))}</b>` + (v ? ` is ${esc(v)}` : ''), ...lines.map(esc)].join('<br>');
     };
-    // Opens on the first 200 rows; the slider and the mouse wheel move along.
-    // In row numbers rather than percent, which rounds to nothing for a
-    // long run.
-    const zoom = { startValue: 0, endValue: Math.min(rows.length, 200) - 1 };
-    const c = chart('positions', els.positions);
-    c.setOption({
+    // Both open on the first ZOOM_ROWS rows, in row numbers rather than
+    // percent, which rounds to nothing for a long run. The mouse wheel or a
+    // drag over either chart zooms and pans both, and with more rows than
+    // that, so does a slider under the time taken chart.
+    const zoom = { startValue: 0, endValue: Math.min(rows.length, ZOOM_ROWS) - 1 };
+    const slider = rows.length > ZOOM_ROWS;
+    pointerInk = t.ink2;
+    const tooltip = own => ({
+      ...baseOptions(t).tooltip, trigger: 'axis', formatter: ps => tip(ps[0].dataIndex, own),
+      // A dashed line rather than a shaded band, which looked like a grey bar
+      // where a position has no error. mirrorPointer draws the same line in
+      // the other chart.
+      axisPointer: { type: 'line', lineStyle: { color: pointerInk, width: 1, type: POINTER_DASH } },
+    });
+    const xAxis = () => ({ type: 'category', data: labels, ...axisStyle(t), splitLine: { show: false } });
+    const bars = (data, color) => [{ type: 'bar', data, barMaxWidth: 24, itemStyle: { color, borderRadius: [4, 4, 0, 0] } }];
+    const [errors, times] = positionCharts();
+    // A box that was hidden (after an error) may have changed size.
+    errors.resize();
+    times.resize();
+    mirrored.clear(); // the options below replace the mirrored lines
+    const anyError = rows.some(r => !r.gap && r.wrong);
+    errors.setOption({
       ...baseOptions(t),
-      tooltip: { ...baseOptions(t).tooltip, trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: ps => tip(ps[0]) },
-      axisPointer: { link: [{ xAxisIndex: 'all' }] },
-      title: [
-        { text: `Runs with a mistake at each ${axisWord()}`, left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
-        { text: `Median pause before each ${axisWord()} (seconds)`, left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
-      ],
-      grid: [
-        { left: GRID_LEFT, right: 16, top: 28, height: '32%', containLabel: true },
-        { left: GRID_LEFT, right: 16, top: '58%', height: '28%', containLabel: true },
-      ],
-      xAxis: [
-        { type: 'category', gridIndex: 0, data: labels, ...axisStyle(t), splitLine: { show: false } },
-        { type: 'category', gridIndex: 1, data: labels, ...axisStyle(t), splitLine: { show: false } },
-      ],
-      yAxis: [
-        { type: 'value', gridIndex: 0, minInterval: 1, ...axisStyle(t) },
-        { type: 'value', gridIndex: 1, minInterval: 100, ...axisStyle(t), axisLabel: { color: t.ink2, formatter: v => (v / 1000).toFixed(1) } },
-      ],
-      dataZoom: [
-        { type: 'inside', xAxisIndex: [0, 1], ...zoom },
-        { type: 'slider', xAxisIndex: [0, 1], ...zoom, bottom: 4, height: 18,
-          borderColor: t.grid, textStyle: { color: t.ink2 } },
-      ],
-      series: [
-        { type: 'bar', xAxisIndex: 0, yAxisIndex: 0, data: rows.map(r => (r.gap ? null : r.wrong)), barMaxWidth: 24,
-          itemStyle: { color: t.wrong, borderRadius: [4, 4, 0, 0] } },
-        { type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map(r => (r.gap ? null : r.pause)), barMaxWidth: 24,
-          itemStyle: { color: t.accent, borderRadius: [4, 4, 0, 0] } },
-      ],
+      tooltip: tooltip('errors'),
+      grid: { left: GRID_LEFT, right: 16, top: 12, bottom: 4, containLabel: true },
+      xAxis: xAxis(),
+      yAxis: { type: 'value', minInterval: 1, ...axisStyle(t) },
+      dataZoom: [{ type: 'inside', ...zoom }],
+      series: bars(rows.map(r => (r.gap ? null : r.wrong)), t.wrong),
+      // With no error at any position, the plot says so.
+      graphic: anyError ? [] : [{
+        id: 'none', type: 'text', left: 'center', top: 'middle', silent: true,
+        style: { text: `No errors in ${num(runCount)} ${runsWord(runCount)}`, fill: t.ink2, fontStyle: 'italic', fontSize: 14 },
+      }],
     }, true);
-    alignGrids(c);
-    // Zooming changes the y-axes' ranges, and so their labels' widths.
-    c.off('datazoom');
-    c.on('datazoom', () => alignGrids(c));
+    times.setOption({
+      ...baseOptions(t),
+      tooltip: tooltip('times'),
+      grid: { left: GRID_LEFT, right: 16, top: 12, bottom: slider ? 34 : 4, containLabel: true },
+      xAxis: xAxis(),
+      yAxis: { type: 'value', minInterval: 100, ...axisStyle(t), axisLabel: { color: t.ink2, formatter: v => (v / 1000).toFixed(1) } },
+      dataZoom: [
+        { type: 'inside', ...zoom },
+        // The default handles are white, which doesn't show on the light
+        // theme's white surface.
+        ...(slider ? [{ type: 'slider', ...zoom, bottom: 4, height: 18, borderColor: t.grid, textStyle: { color: t.ink2 },
+          handleStyle: { color: t.surface, borderColor: t.ink2 } }] : []),
+      ],
+      series: bars(rows.map(r => (r.gap ? null : r.pause)), t.accent),
+    }, true);
+    linkCharts(errors, times);
+    alignGrids();
     const worst = rows.reduce((a, b) => (!b.gap && b.wrong > a.wrong ? b : a), rows[0]);
     els.positions.setAttribute('aria-label', worst.wrong
-      ? `Mistakes and pauses at each of ${count} ${axisWord(2)}. Most mistakes at ${name(worst.pos)}: ${worst.wrong}.`
-      : `Pauses at each of ${count} ${axisWord(2)}. No mistakes.`);
+      ? `Number of runs with an error at each of ${num(count)} ${axisWord(2)}. Most errors at ${name(worst.pos)}: ${num(worst.wrong)} of the ${num(worst.reached)} ${runsWord(worst.reached)} that reached it.`
+      : `No errors at any of ${num(count)} ${axisWord(2)}.`);
+    const slowest = rows.reduce((a, b) => (!b.gap && b.pause != null && (a.pause == null || b.pause > a.pause) ? b : a), rows[0]);
+    const timed = bytes ? `start typing the value at each of ${num(count)} positions` : `type each of ${num(count)} ${axisWord(2)}`;
+    els.times.setAttribute('aria-label', slowest.pause != null
+      ? `Median time taken to ${timed}. Longest: ${seconds(slowest.pause)} for ${name(slowest.pos)}.`
+      : `Time taken: not measured for any of the ${num(count)} ${axisWord(2)}.`);
   }
 
-  // The positions chart's two plots share their x-axis, so position N must
-  // be at the same x in both. Each grid makes room for its own y-axis labels
-  // (containLabel), and those differ in width ("1" above, "0.3" below), so
-  // the grid with the narrower labels is moved right by the difference.
-  const GRID_LEFT = 8;
-  function alignGrids(c) {
+  // The two charts zoom and point together.
+  //
+  // Zooming or panning either one moves the other to the same range. Both
+  // have the same rows, so the same percentages show the same rows. The
+  // range is copied only when the two differ, and not while a copy is under
+  // way, so the other chart's own datazoom event ends there.
+  //
+  // Hovering a position in either one draws the same dashed line at that
+  // position in the other (mirrorPointer).
+  function zoomRange(c) {
     const model = c.getModel && c.getModel();
-    const grids = model ? [0, 1].map(i => model.getComponent('grid', i)) : [];
-    // Not drawn, or showing an error message instead of the charts.
-    if (grids.length !== 2 || grids.some(g => !g || !g.coordinateSystem)) return;
+    const dz = model && model.getComponent('dataZoom', 0);
+    return dz ? dz.getPercentRange() : null;
+  }
+  let zoomCopying = false;
+  function linkCharts(a, b) {
+    for (const [from, to] of [[a, b], [b, a]]) {
+      from.off('datazoom');
+      from.on('datazoom', () => {
+        const r = zoomRange(from);
+        const s = zoomRange(to);
+        if (!zoomCopying && r && s && (Math.abs(r[0] - s[0]) > 1e-6 || Math.abs(r[1] - s[1]) > 1e-6)) {
+          zoomCopying = true;
+          try {
+            to.dispatchAction({ type: 'dataZoom', start: r[0], end: r[1] });
+          } finally {
+            zoomCopying = false;
+          }
+        }
+        // Zooming changes the y-axes' ranges, and so their labels' widths,
+        // and moves the row a mirrored line is at.
+        alignGrids();
+        for (const [c, row] of mirrored) mirrorPointer(c, row, true);
+      });
+      // axesInfo is empty when the pointer leaves the chart.
+      from.off('updateAxisPointer');
+      from.on('updateAxisPointer', (e) => {
+        const info = e.axesInfo && e.axesInfo[0];
+        mirrorPointer(to, info ? info.value : null);
+      });
+    }
+  }
+
+  // The hovered chart's pointer line, drawn in the other chart at row index
+  // `row` (null: none). again: draw it even if it is at that row already
+  // (after a zoom or a change in the plot's left edge).
+  const POINTER_DASH = [4, 3];
+  let pointerInk = null;
+  const mirrored = new Map(); // chart -> row its mirrored line is at
+  function mirrorPointer(c, row, again = false) {
+    const at = mirrored.has(c) ? mirrored.get(c) : null;
+    if (at === row && !again) return;
+    if (row == null) {
+      mirrored.delete(c);
+      c.setOption({ graphic: [{ id: 'pointer', $action: 'remove' }] }, { lazyUpdate: true });
+      return;
+    }
+    mirrored.set(c, row);
+    const grid = c.getModel().getComponent('grid', 0);
+    if (!grid || !grid.coordinateSystem) return;
+    const rect = grid.coordinateSystem.getRect();
+    const x = c.convertToPixel({ xAxisIndex: 0 }, row);
+    c.setOption({
+      graphic: [{
+        id: 'pointer', type: 'line', silent: true, z: 100,
+        // A row zoomed out of view in this chart has no line.
+        invisible: !(x >= rect.x - 1 && x <= rect.x + rect.width + 1),
+        shape: { x1: x, y1: rect.y, x2: x, y2: rect.y + rect.height },
+        style: { stroke: pointerInk, lineWidth: 1, lineDash: POINTER_DASH },
+      }],
+    }, { lazyUpdate: true });
+  }
+
+  // The errors and time taken charts share their x-axis, so position N must
+  // be at the same x in both. Their boxes are the same width, one above the
+  // other. Each grid makes room for its own y-axis labels (containLabel),
+  // and those differ in width ("1" in one, "0.3" in the other), so the grid
+  // with the narrower labels is moved right by the difference.
+  const GRID_LEFT = 8;
+  function alignGrids() {
+    const cs = [charts.positions, charts.times];
+    const grids = cs.map((c) => {
+      const model = c && c.getModel && c.getModel();
+      return model && model.getComponent('grid', 0);
+    });
+    // Not drawn yet, or cleared after an error.
+    if (grids.some(g => !g || !g.coordinateSystem)) return;
     const labelWidths = grids.map(g => g.coordinateSystem.getRect().x - g.get('left'));
     const widest = Math.max(...labelWidths);
-    const lefts = labelWidths.map(w => GRID_LEFT + widest - w);
-    if (lefts.some((left, i) => Math.abs(left - grids[i].get('left')) > 0.5)) {
-      c.setOption({ grid: lefts.map(left => ({ left })) });
-    }
+    cs.forEach((c, i) => {
+      const left = GRID_LEFT + widest - labelWidths[i];
+      if (Math.abs(left - grids[i].get('left')) > 0.5) c.setOption({ grid: { left } });
+    });
   }
 
   // ---- Runs table ----
@@ -884,7 +1056,13 @@
   function renderHeadings() {
     els.progressHeading.textContent = `Furthest ${unit()} in each run`;
     els.speedNote.textContent = `Correct ${unit(2)} per minute. Runs under 10 seconds or with fewer than 10 correct ${unit(2)} are left out.`;
-    els.positionsHeading.textContent = `Mistakes and pauses by ${axisWord()}`;
+    els.positionsHeading.textContent = `Errors by ${axisWord()}`;
+    els.positionsDesc.textContent = `Number of runs with an error at each ${axisWord()}, out of the runs that reached it.`;
+    els.timesHeading.textContent = `Time taken by ${axisWord()}`;
+    // DOOM measures the time before each value's first digit.
+    els.timesDesc.textContent = RunInfo.isBytes(seqId)
+      ? 'Median time taken to start typing each value, in seconds.'
+      : `Median time taken to type each ${unit()}, in seconds.`;
     els.furthestHeading.textContent = `Furthest ${unit()}`;
   }
 
@@ -924,7 +1102,7 @@
       for (const c of Object.values(charts)) c.resize();
       for (const name of ['progress', 'speed']) if (charts[name]) fitLegend(charts[name]);
       // A new height can give the y-axes other labels.
-      if (charts.positions) alignGrids(charts.positions);
+      alignGrids();
       if (speedEmpty) renderSpeed(t, filtered());
     }, 150);
   });
