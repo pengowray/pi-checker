@@ -42,9 +42,10 @@ window.RunStore = (() => {
   // The Android app has no tabs. app-bridge.js loads after this file, so
   // PiNative is read when the message is needed.
   function timeoutText() {
+    const secs = OPEN_WAIT_MS / 1000;
     return window.PiNative && PiNative.available
-      ? "The app's storage didn't respond within 5 seconds. Close the app and open it again."
-      : "The browser's storage didn't respond within 5 seconds. If Pi Checker is open in another tab, close that tab, then reload this page.";
+      ? `The app's storage didn't respond within ${secs} seconds.`
+      : `The browser's storage didn't respond within ${secs} seconds. If Pi Checker is open in another tab, close that tab, then reload this page.`;
   }
   let dbPromise = null;
   // The error of an open request that is blocked (see onblocked) or has had

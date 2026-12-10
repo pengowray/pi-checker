@@ -1,5 +1,7 @@
 /* History page (stats.html). Shared page styles are in pages.css. */
 
+/* display: flex would override the hidden attribute (empty and error states). */
+.filters[hidden] { display: none; }
 .filters {
   display: flex;
   flex-wrap: wrap;

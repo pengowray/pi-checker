@@ -410,9 +410,9 @@ test('runs the server refused: one line per reason, written from the refusal, wi
   await expect(page.locator('#account-section .sync-refused')).toHaveText([
     "2 runs can't be backed up: each is larger than the 2 MB limit for one run. They stay on this device.",
     "1 run can't be backed up: your account already has a different version of it. It stays on this device.",
-    `${badVersion} (1 run, kept on this device)`,
+    `1 run can't be backed up. Server's reason: ${badVersion} It stays on this device.`,
     "1 run can't be backed up: it is larger than the size limit for one run. It stays on this device.",
-    `${conflict} (1 run, kept on this device)`,
+    `1 run can't be backed up. Server's reason: ${conflict} It stays on this device.`,
   ]);
   // What the device keeps is not sent with the run.
   const kept = await page.evaluate(() => RunStore.get('a-1'));

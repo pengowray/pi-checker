@@ -71,7 +71,7 @@
   // Runs the server won't take, one line per reason. The line is written
   // here for the refusals this app knows (a run over the size limit, or a
   // different version of the run already in the account); for any other,
-  // it is the server's message with the count after it.
+  // the count comes first and the server's message follows as the reason.
   function refusedLine({ reason, status, limit, max, count }) {
     const one = count === 1;
     const stay = `${one ? 'It stays' : 'They stay'} on this device.`;
@@ -82,7 +82,7 @@
     if (status === 409) {
       return `${runCount(count)} can't be backed up: your account already has a different version of ${one ? 'it' : 'each'}. ${stay}`;
     }
-    return `${sentence(reason)} (${runCount(count)}, kept on this device)`;
+    return `${runCount(count)} can't be backed up. Server's reason: ${sentence(reason)} ${stay}`;
   }
 
   function refusedLines() {

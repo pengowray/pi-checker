@@ -306,7 +306,7 @@ test('while an older page blocks the upgrade, every call fails at once, Replay s
 
   await page.goto('/replay.html?id=some-run');
   await expect(page.locator('#missing-text')).toHaveText("Can't open saved runs.");
-  await expect(page.locator('#missing-detail')).toHaveText(blocked);
+  await expect(page.locator('#missing-detail')).toHaveText(blocked + ' Reload');
   // Later calls fail at once too, instead of waiting behind the blocked one.
   const settles = () => page.evaluate(() => Promise.race([
     RunStore.summaries().then(() => 'resolved', e => 'rejected: ' + e.message),
@@ -323,7 +323,10 @@ test('while an older page blocks the upgrade, every call fails at once, Replay s
   // History's own request waits behind the game page's (kept for Back), and
   // gets no "blocked" event: it is given up after 5 s, with a message that
   // doesn't claim to know why.
-  await expect(page.locator('#empty')).toHaveText("Couldn't read the runs on this device: " + noAnswer, { timeout: 8000 });
+  await expect(page.locator('#empty')).toHaveText("Couldn't read the runs on this device: " + noAnswer + ' Reload', { timeout: 8000 });
+  await expect(page.locator('#empty button')).toHaveText('Reload');
+  // The filters stay hidden in the error state.
+  await expect(page.locator('#filters')).toBeHidden();
 
   // Once the older page lets go, the database opens.
   await old.evaluate(() => window.oldDb.close());
@@ -337,7 +340,7 @@ test('an open request with no answer for 5 s: the message gives tab advice only 
   await page.addInitScript(silent);
   await page.goto('/replay.html?id=some-run');
   await expect(page.locator('#missing-detail')).toHaveText(
-    "The browser's storage didn't respond within 5 seconds. If Pi Checker is open in another tab, close that tab, then reload this page.",
+    "The browser's storage didn't respond within 5 seconds. If Pi Checker is open in another tab, close that tab, then reload this page. Reload",
     { timeout: 8000 });
   await expect(page.locator('#missing-text')).toHaveText("Can't open saved runs.");
 
@@ -347,5 +350,6 @@ test('an open request with no answer for 5 s: the message gives tab advice only 
   await app.addInitScript(() => { window.PiApp = { postMessage() {} }; });
   await app.goto('/replay.html?id=some-run');
   await expect(app.locator('#missing-detail')).toHaveText(
-    "The app's storage didn't respond within 5 seconds. Close the app and open it again.", { timeout: 8000 });
+    "The app's storage didn't respond within 5 seconds. Reload", { timeout: 8000 });
+  await expect(app.locator('#missing-detail button')).toHaveText('Reload');
 });

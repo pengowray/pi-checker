@@ -140,7 +140,7 @@
     } catch (err) {
       if (n !== loads) return;
       loadedFor = null;
-      showEmpty(`Couldn't read the runs on this device: ${err.message}`);
+      showEmpty(`Couldn't read the runs on this device: ${err.message}`, true);
       return;
     }
     if (n !== loads) return; // a later load is under way
@@ -151,12 +151,12 @@
     render();
   }
 
-  // Runs recorded before record.js stopped splitting a run at such a change
-  // (2026-12-11; DESIGN.md, "Record") could change mode before anything was
-  // typed: a skip-ahead, a skipped DOOM value or a paste began the run. Such a run's first part has nothing typed (modeSummary.typed
-  // 0), and it counts as played in the mode it was typed in. positionStats
-  // and Replay's runModes read the timeline the same way: typed means an
-  // added entry ("+") that wasn't skipped or pasted (no "s" in its state).
+  // Runs recorded before 2026-12-11 could change mode before anything was
+  // typed, when a skip-ahead, a skipped DOOM value or a paste began the run
+  // (record.js no longer splits such a run; DESIGN.md, "Record"). Their first
+  // part has modeSummary.typed 0, and they count as played in the mode after
+  // the change. History's positions chart and Replay's runModes use the same
+  // rule: a run is split at its "m" only when it keeps a modeSummary.
   function typedMode(r) {
     const first = r.modeSummary;
     if (!first || first.typed || !Array.isArray(r.modes) || r.modes.length < 2) return r;
@@ -171,11 +171,22 @@
     return loadKey() === loadedFor ? Promise.resolve() : load();
   }
 
-  function showEmpty(text) {
+  // reload: add a Reload button, for errors that reading again may fix.
+  function showEmpty(text, reload) {
     els.filters.hidden = true;
     els.content.hidden = true;
     els.empty.hidden = false;
     els.empty.textContent = text;
+    if (reload) els.empty.append(' ', reloadButton());
+  }
+
+  function reloadButton() {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'link-btn';
+    b.textContent = 'Reload';
+    b.addEventListener('click', () => location.reload());
+    return b;
   }
 
   function runsOf(seq) {
@@ -549,11 +560,12 @@
         }
       };
       let lastAdd = null;
-      let typed = false;
       for (const ev of r.timeline || []) {
         const kind = ev[1];
-        // (An "m" before anything was typed: see typedMode.)
-        if (kind === 'm' && opts.untilModeChange && typed) break;
+        // A run keeps modeSummary only when something was typed before its
+        // mode changed (typedMode removes it otherwise), so only then does its
+        // first mode's part end at the "m".
+        if (kind === 'm' && opts.untilModeChange && r.modeSummary) break;
         if (kind === '-') {
           for (let i = ev[2]; i < entries.length; i++) settle(entries[i]);
           if (ev[2] < entries.length) entries.length = ev[2];
@@ -562,7 +574,6 @@
           const prev = entries[entries.length - 1];
           let gap = lastAdd === null ? null : ev[0] - lastAdd;
           lastAdd = ev[0];
-          if (!String(ev[3]).includes('s')) typed = true;
           // DOOM: the pause before a value, not between its digits.
           if (opts.bytes && prev && prev.char !== ' ') gap = null;
           entries.push({ char: ev[2], code: ev[3], pos: ev[4], missed: ev[5] || '', gap });
@@ -765,7 +776,7 @@
       tooltip: { ...baseOptions(t).tooltip, trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: ps => tip(ps[0]) },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       title: [
-        { text: 'Runs with a mistake at each position', left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
+        { text: `Runs with a mistake at each ${axisWord()}`, left: 0, top: 0, textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
         { text: `Median pause before each ${axisWord()} (seconds)`, left: 0, top: '50%', textStyle: { color: t.ink2, fontSize: 13, fontWeight: 'normal' } },
       ],
       grid: [

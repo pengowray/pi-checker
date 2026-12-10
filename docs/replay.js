@@ -574,11 +574,20 @@
 
   // ---- The page ----
 
-  function showMissing(text, detail) {
+  // reload: add a Reload button, for errors that reading again may fix.
+  function showMissing(text, detail, reload) {
     $('missing-text').textContent = text;
     const d = $('missing-detail');
     d.hidden = !detail;
     d.textContent = detail || '';
+    if (reload) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'link-btn';
+      b.textContent = 'Reload';
+      b.addEventListener('click', () => location.reload());
+      d.append(' ', b);
+    }
     $('missing').hidden = false;
   }
 
@@ -615,13 +624,11 @@
   // skipped or pasted (no "s" in its state). record.js no longer writes
   // such an "m" (see changeMode there).
   function runModes() {
-    const modes = [run.mode];
-    let typed = false;
-    for (const ev of tl) {
-      if (ev[1] === '+' && !String(ev[3]).includes('s')) typed = true;
-      else if (ev[1] === 'm' && !typed) modes[0] = ev[2];
-      else if (ev[1] === 'm' && ev[2] !== modes[modes.length - 1]) modes.push(ev[2]);
-    }
+    // The same rule as History's typedMode: a run whose first mode has
+    // nothing typed (modeSummary.typed 0) is named by the modes after it.
+    // Runs with no modeSummary have no mode change to split.
+    const modes = Array.isArray(run.modes) && run.modes.length ? run.modes.slice() : [run.mode];
+    if (run.modeSummary && !run.modeSummary.typed && modes.length > 1) modes.shift();
     return modes;
   }
 
@@ -784,7 +791,7 @@
     // number.)
     const text = err && err.message ? err.message : String(err);
     const own = err && typeof err.code === 'string';
-    showMissing("Can't open saved runs.", own ? text : 'Browser error: ' + text);
+    showMissing("Can't open saved runs.", own ? text : 'Browser error: ' + text, true);
   });
 
   // For tests and debugging.
