@@ -125,7 +125,11 @@
       }));
       parts.push(btn);
     } else {
-      parts.push(el('p', { className: 'account-line' }, 'Signed in as ', el('strong', { textContent: user.email })));
+      // A user who signed in with Google Play Games and didn't share their
+      // Google account has no email.
+      parts.push(user.email
+        ? el('p', { className: 'account-line' }, 'Signed in as ', el('strong', { textContent: user.email }))
+        : el('p', { className: 'account-line' }, 'Signed in with ', el('strong', { textContent: 'Google Play Games' })));
       parts.push(el('p', { className: 'section-note sync-status', textContent: syncLine() }));
       for (const line of refusedLines()) parts.push(el('p', { className: 'section-note sync-refused', textContent: line }));
       const row = el('div', { className: 'account-actions' });
@@ -141,7 +145,8 @@
       out.addEventListener('click', () => act('sign out', async () => { await PiAccount.signOut(); return 'Signed out. Sign in again to see the runs in your account.'; }));
       const del = el('button', { type: 'button', className: 'link-btn danger', textContent: 'Delete account…', disabled: busy });
       del.addEventListener('click', () => {
-        const ok = confirm(`Delete account ${user.email}? This deletes the account and all its runs from the server and from this device. This can't be undone.`);
+        const which = user.email ? `account ${user.email}` : 'your Pi Checker account';
+        const ok = confirm(`Delete ${which}? This deletes the account and all its runs from the server and from this device. This can't be undone.`);
         if (!ok) return;
         act('delete the account', async () => { await PiAccount.deleteAccount(); return 'Account deleted.'; });
       });

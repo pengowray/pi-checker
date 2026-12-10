@@ -2,7 +2,9 @@
 //
 // PiAccount: who is signed in. The session (server token, expiry, user) is
 //   kept by the app (PiNative session/setSession), out of the WebView's
-//   storage and out of Android's backup.
+//   storage and out of Android's backup. In an app built with Google Play
+//   Games, a page opened with no one signed in signs in through Play Games
+//   by itself (see signInWithPlayGames).
 // PiSync: sends this user's finished runs to the server and fetches the runs
 //   made on their other devices. Runs are stored on the server once and never
 //   changed there (see the server API in pi-checker-android/DESIGN.md).
@@ -16,6 +18,11 @@
 window.PiAccount = (() => {
   const DEV_API_KEY = 'pi-dev-api';
   const DEV_SESSION_KEY = 'pi-dev-session';
+  // Set when the user presses Sign out or deletes the account on this
+  // device, so the Play Games sign-in at load doesn't sign them straight
+  // back in. Removed by the next sign-in. A session the server ended (401)
+  // leaves it unset.
+  const SIGNED_OUT_KEY = 'pi-signed-out';
   // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
   // sign-in; the server moves it later on each use, so the session is kept
   // until the server answers 401.
@@ -26,9 +33,26 @@ window.PiAccount = (() => {
   // at 25 KB a second (a 2 MB run gets 80 s more).
   const TIMEOUT_MS = 30000;
   const SEND_BYTES_PER_MS = 25;
+  // The number of sign-ins started on this page, and of those still running.
+  // A Play Games sign-in at load drops its result when another sign-in
+  // started after it (the user pressed Sign in with Google meanwhile).
+  let signIns = 0;
+  let signInsRunning = 0;
+  let playTried = false;   // the Play Games sign-in at load has started
 
   function devApi() {
     try { return localStorage.getItem(DEV_API_KEY); } catch (e) { return null; }
+  }
+
+  function signedOutHere() {
+    try { return localStorage.getItem(SIGNED_OUT_KEY) === '1'; } catch (e) { return false; }
+  }
+
+  function setSignedOutHere(on) {
+    try {
+      if (on) localStorage.setItem(SIGNED_OUT_KEY, '1');
+      else localStorage.removeItem(SIGNED_OUT_KEY);
+    } catch (e) { /* storage unavailable: the next load may sign in again */ }
   }
 
   function apiBase() {
@@ -156,6 +180,7 @@ window.PiAccount = (() => {
   }
 
   async function finishSignIn(data) {
+    setSignedOutHere(false);
     await saveSession({ token: data.token, expiresAt: data.expiresAt, user: data.user });
     const claimed = await claimDeviceRuns();
     PiSync.syncNow();
@@ -173,19 +198,68 @@ window.PiAccount = (() => {
     });
   }
 
-  async function signIn() {
-    const { data: nonce } = await api('POST', '/v1/auth/nonce');
-    const { idToken } = await PiNative.call('signIn', { nonce: nonce.nonce });
-    const { data } = await api('POST', '/v1/auth/google', { id_token: idToken });
-    return finishSignIn(data);
+  // Runs fn as a sign-in started by the user (see signIns).
+  async function userSignIn(fn) {
+    signIns += 1;
+    signInsRunning += 1;
+    try {
+      return await fn();
+    } finally {
+      signInsRunning -= 1;
+    }
   }
 
-  async function signInDev(email) {
-    const { data } = await api('POST', '/v1/auth/dev', { email });
-    return finishSignIn(data);
+  function signIn() {
+    return userSignIn(async () => {
+      const { data: nonce } = await api('POST', '/v1/auth/nonce');
+      const { idToken } = await PiNative.call('signIn', { nonce: nonce.nonce });
+      const { data } = await api('POST', '/v1/auth/google', { id_token: idToken });
+      return finishSignIn(data);
+    });
+  }
+
+  function signInDev(email) {
+    return userSignIn(async () => {
+      const { data } = await api('POST', '/v1/auth/dev', { email });
+      return finishSignIn(data);
+    });
+  }
+
+  // Signs in through Google Play Games when the page loads, with no button
+  // to press, at most once per page load. Only in the app, when it is built
+  // with Play Games (platform()'s `play`), no one is signed in, the user
+  // hasn't pressed Sign out on this device, and no other sign-in is running.
+  // The app's playSignIn has no time limit (Play Games may show its own
+  // screens first), so `ready` doesn't wait for this. If the user starts a
+  // sign-in meanwhile (Sign in with Google), that one is kept: this one
+  // drops its result, and ends the server session it may have got.
+  // A failure only writes a line to the console; the page stays signed out.
+  async function signInWithPlayGames() {
+    if (playTried || !PiNative.available || !(window.PiPlatform && PiPlatform.play === true)) return;
+    if (session || signInsRunning || signedOutHere()) return;
+    playTried = true;
+    const mine = ++signIns;
+    const overtaken = () => signIns !== mine || !!session;
+    try {
+      const { code } = await PiNative.call('playSignIn', { interactive: false });
+      if (overtaken()) {
+        console.info('Play Games sign-in not used: another sign-in started first');
+        return;
+      }
+      const { data } = await api('POST', '/v1/auth/play', { code }, { session: null });
+      if (overtaken()) {
+        console.info('Play Games sign-in not used: another sign-in started first');
+        api('POST', '/v1/auth/logout', undefined, { session: { token: data.token } }).catch(() => {});
+        return;
+      }
+      await finishSignIn(data);
+    } catch (e) {
+      console.warn(`Play Games sign-in failed (${e.status || e.code || 'error'}): ${e.message}`);
+    }
   }
 
   async function signOut() {
+    setSignedOutHere(true);
     try { await api('POST', '/v1/auth/logout'); } catch (e) { /* signed out here either way */ }
     if (PiNative.available) PiNative.call('signOut').catch(() => {});
     await saveSession(null);
@@ -195,6 +269,7 @@ window.PiAccount = (() => {
   async function deleteAccount() {
     const uid = userId();
     await api('DELETE', '/v1/me');
+    setSignedOutHere(true);
     if (PiNative.available) PiNative.call('signOut').catch(() => {});
     // Signing out stops a running sync (PiSync stops when the session
     // changes). Waiting for it to end means it can't write this account's
@@ -212,6 +287,7 @@ window.PiAccount = (() => {
   function user() { return session ? session.user : null; }
 
   const ready = (window.PiPlatformReady || Promise.resolve()).then(loadSession);
+  ready.then(signInWithPlayGames);
 
   return {
     ready, canSignIn, apiBase, api, userId, user, signIn, signInDev, signOut, deleteAccount,
@@ -337,12 +413,33 @@ window.PiSync = (() => {
     return stored !== null;
   }
 
+  // Gives this user the finished runs on this device that have no owner, as
+  // signing in does (PiAccount's claimDeviceRuns). This catches a run that
+  // was under way when the user signed in: the recorder (record.js) saves
+  // each run with the owner it read when the run started, so its next save
+  // after the sign-in writes the run back with no owner. Resolves with the
+  // number of runs claimed.
+  async function claimClosed(ctx, runs) {
+    if (!runs.some(r => !r.owner && r.closed)) return 0;
+    check(ctx);
+    const claimed = await RunStore.update(r => {
+      if (r.owner || !r.closed) return undefined;
+      const s = PiAccount.session();
+      if (!s || s.token !== ctx.session.token) return undefined;
+      r.owner = ctx.uid;
+      return r;
+    });
+    status.changes += claimed;
+    return claimed;
+  }
+
   // Sends this user's unsent finished runs. Resolves with null, or with the
   // server's error that stopped the sending (a 429 after the retries, or a
   // server error); the download still runs after that.
   async function upload(ctx) {
     const { uid } = ctx;
-    const runs = await RunStore.summaries();
+    let runs = await RunStore.summaries();
+    if (await claimClosed(ctx, runs)) runs = await RunStore.summaries();
     const pending = runs.filter(r => r.owner === uid && r.closed && !r.syncedAt && !r.syncError);
     for (const { id } of pending) {
       check(ctx);
