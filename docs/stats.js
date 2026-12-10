@@ -136,8 +136,11 @@
   }
 
   // Who the runs were last read for, and how many runs sync had added or
-  // removed on this device by then (see reload).
+  // removed on this device by then (see reload). loadingFor is the same for
+  // the read under way, and loading its promise.
   let loadedFor = null;
+  let loadingFor = null;
+  let loading = null;
   let loads = 0;
   function loadKey() {
     return `${owner()}|${window.PiSync ? PiSync.status.changes : 0}`;
@@ -148,16 +151,19 @@
   async function load() {
     const key = loadKey();
     const n = ++loads;
+    loadingFor = key;
     let runs = [];
     try {
       runs = await RunStore.summaries();
     } catch (err) {
       if (n !== loads) return;
+      loadingFor = null;
       loadedFor = null;
       showEmpty(`Couldn't read the runs on this device: ${sentence(err.message)}`, true);
       return;
     }
     if (n !== loads) return; // a later load is under way
+    loadingFor = null;
     loadedFor = key;
     const me = owner();
     allRuns = runs.filter(r => r.summary && (r.owner || null) === me).map(typedMode);
@@ -179,11 +185,16 @@
     return { ...rest, mode: r.modes[1], modes: r.modes.slice(1) };
   }
 
-  // account.js calls this after every sync and account action. The runs are
-  // read again only when the signed-in user changed or a sync added or
-  // removed runs on this device.
+  // The page calls this once at load, and account.js calls it when a sync
+  // starts or ends and after every account action. The runs are read again
+  // only when the signed-in user changed or a sync added or removed runs on
+  // this device, since the last read or since the read under way started.
+  // During a read for the same user and runs, this returns that read.
   function reload() {
-    return loadKey() === loadedFor ? Promise.resolve() : load();
+    const key = loadKey();
+    if (key === loadedFor) return Promise.resolve();
+    if (key !== loadingFor) loading = load();
+    return loading;
   }
 
   // reload: add a Reload button, for errors that reading again may fix.
@@ -1112,5 +1123,5 @@
 
   window.PiStats = { reload };
   // Which runs are shown depends on who is signed in.
-  (window.PiAccount ? PiAccount.ready : Promise.resolve()).then(load, load);
+  (window.PiAccount ? PiAccount.ready : Promise.resolve()).then(reload, reload);
 })();

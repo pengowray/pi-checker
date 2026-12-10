@@ -22,9 +22,13 @@ window.PiAccount = (() => {
   // Set when the user presses Sign out or deletes the account on this
   // device, so the Play Games sign-in at load doesn't sign them straight
   // back in. Removed by the next sign-in. A session the server ended (401)
-  // leaves it unset. It is in localStorage, which Android's backup and
-  // device transfer copy (the session is not), so a new phone can start
-  // with it set; the user then presses Sign in with Google Play Games once.
+  // leaves it unset. The value is 'play' after Sign out of an account with
+  // no email, which only Sign in with Google Play Games reaches (the
+  // Account section then shows that button first; see playSignInFirst),
+  // and '1' after any other Sign out or Delete account. It is in
+  // localStorage, which Android's backup and device transfer copy (the
+  // session is not), so a new phone can start with it set; the user then
+  // presses Sign in with Google Play Games once.
   const SIGNED_OUT_KEY = 'pi-signed-out';
   // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
   // sign-in; the server moves it later on each use, so the session is kept
@@ -46,13 +50,19 @@ window.PiAccount = (() => {
     try { return localStorage.getItem(DEV_API_KEY); } catch (e) { return null; }
   }
 
-  function signedOutHere() {
-    try { return localStorage.getItem(SIGNED_OUT_KEY) === '1'; } catch (e) { return false; }
+  // The SIGNED_OUT_KEY value: 'play', '1', or null when unset.
+  function signedOutValue() {
+    try { return localStorage.getItem(SIGNED_OUT_KEY); } catch (e) { return null; }
   }
 
-  function setSignedOutHere(on) {
+  function signedOutHere() {
+    return signedOutValue() !== null;
+  }
+
+  // value: 'play' or '1' (see SIGNED_OUT_KEY), or null to remove it.
+  function setSignedOutHere(value) {
     try {
-      if (on) localStorage.setItem(SIGNED_OUT_KEY, '1');
+      if (value) localStorage.setItem(SIGNED_OUT_KEY, value);
       else localStorage.removeItem(SIGNED_OUT_KEY);
     } catch (e) { /* storage unavailable: the next load may sign in again */ }
   }
@@ -70,6 +80,14 @@ window.PiAccount = (() => {
   // is built with Play Games (platform()'s `play`).
   function canSignInPlay() {
     return PiNative.available && !!window.PiPlatform && PiPlatform.play === true;
+  }
+
+  // Whether the Account section shows Sign in with Google Play Games first,
+  // as its primary button: the last Sign out on this device was of an
+  // account with no email (see SIGNED_OUT_KEY), and this page can sign in
+  // with Play Games.
+  function playSignInFirst() {
+    return canSignInPlay() && signedOutValue() === 'play';
   }
 
   async function loadSession() {
@@ -124,7 +142,8 @@ window.PiAccount = (() => {
   // Error whose code is:
   //   'no-server', 'offline', 'timeout' (see TIMEOUT_MS),
   //   'stopped' (opts.signal was aborted), or
-  //   'http', with status, and limit and max (a 413's "limit" and "max") and
+  //   'http', with status; body, the answer's body (parsed JSON, text, or
+  //   null when empty); and limit and max (a 413's "limit" and "max") and
   //   retryAfter (seconds) when the server sent them.
   // opts.session: the session whose token is sent, by default the current one.
   //   A sync sends the session it started with, whoever signs in meanwhile.
@@ -179,6 +198,7 @@ window.PiAccount = (() => {
       throw Object.assign(new Error(msg), {
         code: 'http',
         status: res.status,
+        body: data,
         limit: (data && data.limit) || null,
         max: (data && typeof data.max === 'number') ? data.max : null,
         retryAfter: retryAfterSecs(res.headers.get('Retry-After')),
@@ -188,7 +208,7 @@ window.PiAccount = (() => {
   }
 
   async function finishSignIn(data) {
-    setSignedOutHere(false);
+    setSignedOutHere(null);
     await saveSession({ token: data.token, expiresAt: data.expiresAt, user: data.user });
     const claimed = await claimDeviceRuns();
     PiSync.syncNow();
@@ -296,7 +316,8 @@ window.PiAccount = (() => {
   }
 
   async function signOut() {
-    setSignedOutHere(true);
+    const signedIn = user();
+    setSignedOutHere(signedIn && !signedIn.email ? 'play' : '1');
     try { await api('POST', '/v1/auth/logout'); } catch (e) { /* signed out here either way */ }
     if (PiNative.available) PiNative.call('signOut').catch(() => {});
     await saveSession(null);
@@ -306,7 +327,7 @@ window.PiAccount = (() => {
   async function deleteAccount() {
     const uid = userId();
     await api('DELETE', '/v1/me');
-    setSignedOutHere(true);
+    setSignedOutHere('1');
     if (PiNative.available) PiNative.call('signOut').catch(() => {});
     // Signing out stops a running sync (PiSync stops when the session
     // changes). Waiting for it to end means it can't write this account's
@@ -327,7 +348,8 @@ window.PiAccount = (() => {
   ready.then(signInWithPlayGames);
 
   return {
-    ready, canSignIn, canSignInPlay, apiBase, api, userId, user, signIn, signInDev, signInPlay, signOut, deleteAccount,
+    ready, canSignIn, canSignInPlay, playSignInFirst, apiBase, api, userId, user,
+    signIn, signInDev, signInPlay, signOut, deleteAccount,
     // The current session object; a new object for each sign-in.
     session: () => session,
     onChange(fn) { listeners.add(fn); },

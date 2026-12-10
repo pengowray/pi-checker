@@ -100,16 +100,50 @@
   // sign-in without the player's Google account, so only Sign in with
   // Google Play Games signs in to it again; Sign in with Google finds a
   // different account (see the server's README, "Sign-in with Play Games").
+  // That button is then the first, filled one (PiAccount.playSignInFirst).
   function signedOutText(user) {
     if (user.email) return 'Signed out. Sign in again to see the runs in your account.';
-    if (PiAccount.canSignInPlay()) {
-      return 'Signed out. Sign in with Google Play Games to see the runs in this account again. ' +
-        'Signing in with Google uses a different account.';
-    }
+    if (PiAccount.canSignInPlay()) return 'Signed out. Sign in with Google Play Games to see the runs in your account.';
     return 'Signed out.';
   }
 
-  async function act(what, fn) {
+  // Why Sign in with Google Play Games failed, after "Couldn't sign in: ".
+  // Written here from the error's code (the app's, or api()'s in sync.js)
+  // and the server's HTTP status. The app's and the server's own messages
+  // go to the console only. A 502 or 503 with no JSON body is from the
+  // proxy in front of the server (Caddy), not from the server itself.
+  function playFailure(e) {
+    console.warn(`Sign in with Google Play Games failed (${e.status || e.code || 'error'}): ${e.message}`);
+    switch (e.code) {
+      case 'not-configured':
+        return "Google Play Games sign-in isn't set up in this build of Pi Checker.";
+      // Errors from Google Play services, as the app reports them.
+      case 'failed':
+      case 'not-signed-in':
+        return 'Google Play services reported an error. Try again.';
+      case 'offline':
+        return 'No connection to the Pi Checker server. Check your internet connection and try again.';
+      case 'timeout':
+        return 'The connection to the Pi Checker server timed out. Try again.';
+      case 'http':
+        break;
+      default:
+        return 'Unexpected error. Try again.';
+    }
+    const json = !!e.body && typeof e.body === 'object';
+    if (e.status === 401) return 'Google rejected the sign-in. Try again.';
+    if (e.status === 403) return "The email address on your Google Account isn't verified. Verify it, then try again.";
+    if (e.status === 502 && json) return 'The Pi Checker server got no valid reply from Google. Try again later.';
+    if (e.status === 503 && json && e.body.code === 'not-configured') {
+      return "Google Play Games sign-in isn't set up on the Pi Checker server.";
+    }
+    return `Pi Checker server error (HTTP ${e.status}). Try again later.`;
+  }
+
+  // Runs an action of the section. fn resolves with the message to show.
+  // When it fails, the message is "Couldn't <what>: " and reason(e); a
+  // cancelled sign-in shows none.
+  async function act(what, fn, reason = e => e.message) {
     if (busy) return;
     busy = true;
     message = '';
@@ -117,7 +151,7 @@
     try {
       message = (await fn()) || '';
     } catch (e) {
-      message = e.code === 'cancelled' ? '' : `Couldn't ${what}: ${e.message}`;
+      message = e.code === 'cancelled' ? '' : `Couldn't ${what}: ${reason(e)}`;
     }
     busy = false;
     render();
@@ -130,11 +164,15 @@
     if (!user) {
       parts.push(el('p', { className: 'section-note', textContent: 'Sign in to back up your runs and see them on your other devices.' }));
       const row = el('div', { className: 'account-actions' });
-      // Sign in with Google is the primary action: it gives the same account
-      // as on the web, and so does Play Games for a player who shares their
-      // Google account. The Play Games button is for a player who didn't
-      // (an account with no email), and only in an app built with Play Games.
-      const google = el('button', { type: 'button', className: 'btn primary', textContent: 'Sign in with Google', disabled: busy });
+      // Sign in with Google is usually the primary action: it gives the
+      // same account as on the web, and so does Play Games for a player who
+      // shares their Google account. The Play Games button is for a player
+      // who didn't (an account with no email), and only in an app built with
+      // Play Games. After such an account signs out on this device, the Play
+      // Games button comes first and is the primary one, since Sign in with
+      // Google would sign in to a different account.
+      const playFirst = PiAccount.playSignInFirst();
+      const google = el('button', { type: 'button', className: playFirst ? 'btn' : 'btn primary', textContent: 'Sign in with Google', disabled: busy });
       google.addEventListener('click', () => act('sign in', async () => {
         if (PiNative.available) return claimedText(await PiAccount.signIn());
         const email = prompt('Dev sign-in: email');
@@ -143,9 +181,10 @@
       }));
       row.append(google);
       if (PiAccount.canSignInPlay()) {
-        const play = el('button', { type: 'button', className: 'btn', textContent: 'Sign in with Google Play Games', disabled: busy });
-        play.addEventListener('click', () => act('sign in', async () => claimedText(await PiAccount.signInPlay())));
-        row.append(play);
+        const play = el('button', { type: 'button', className: playFirst ? 'btn primary' : 'btn', textContent: 'Sign in with Google Play Games', disabled: busy });
+        play.addEventListener('click', () => act('sign in', async () => claimedText(await PiAccount.signInPlay()), playFailure));
+        if (playFirst) row.prepend(play);
+        else row.append(play);
       }
       parts.push(row);
     } else {
@@ -183,14 +222,22 @@
   }
 
   PiAccount.ready.then(render);
-  PiAccount.onChange(render);
+  // An account change outside an action (the Play Games sign-in at load, or
+  // a session the server ended) clears the last action's message, which was
+  // about the account before. An action's own sign-in, Sign out or Delete
+  // account changes the account while busy, and keeps its message.
+  PiAccount.onChange(() => {
+    if (!busy) message = '';
+    render();
+  });
   // PiSync calls this when a sync starts and when it ends. History reads the
   // runs again on both (PiStats.reload does nothing when neither the user
-  // nor the runs changed): a sync that ended may have changed the runs, and
-  // one that starts may follow a sign-in that gave this device's runs to the
-  // account (finishSignIn in sync.js starts the sync after that). The Play
-  // Games sign-in at load has no act() to reload History. PiAccount.onChange
-  // is too early for this: it comes before those runs are given to the
+  // nor the runs changed since the last read, or since the read under way
+  // started): a sync that ended may have changed the runs, and one that
+  // starts may follow a sign-in that gave this device's runs to the account
+  // (finishSignIn in sync.js starts the sync after that). The Play Games
+  // sign-in at load has no act() to reload History. PiAccount.onChange is
+  // too early for this: it comes before those runs are given to the
   // account.
   PiSync.onChange(() => {
     render();

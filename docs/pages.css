@@ -63,6 +63,9 @@ body.page main {
 .btn:hover { background: var(--key-hover); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 500; }
 .btn.primary:hover { filter: brightness(1.08); }
+/* White on the dark theme's light blue accent is 2.5:1. Dark text on it is
+   over 7:1, as replay.css already does for its Play button. */
+[data-theme="dark"] .btn.primary { color: var(--bg); }
 .btn.danger { color: var(--wrong); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
