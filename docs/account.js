@@ -89,6 +89,26 @@
     return PiSync.status.refused.map(refusedLine);
   }
 
+  // After a sign-in: the runs from this device that joined the account.
+  function claimedText(result) {
+    return result.claimed
+      ? `Added ${RunInfo.num(result.claimed)} ${result.claimed === 1 ? 'run' : 'runs'} from this device to your account.`
+      : '';
+  }
+
+  // After Sign out. An account with no email was made by a Play Games
+  // sign-in without the player's Google account, so only Sign in with
+  // Google Play Games signs in to it again; Sign in with Google finds a
+  // different account (see the server's README, "Sign-in with Play Games").
+  function signedOutText(user) {
+    if (user.email) return 'Signed out. Sign in again to see the runs in your account.';
+    if (PiAccount.canSignInPlay()) {
+      return 'Signed out. Sign in with Google Play Games to see the runs in this account again. ' +
+        'Signing in with Google uses a different account.';
+    }
+    return 'Signed out.';
+  }
+
   async function act(what, fn) {
     if (busy) return;
     busy = true;
@@ -109,21 +129,25 @@
     const parts = [el('h2', { textContent: 'Account' })];
     if (!user) {
       parts.push(el('p', { className: 'section-note', textContent: 'Sign in to back up your runs and see them on your other devices.' }));
-      const btn = el('button', { type: 'button', className: 'btn primary', textContent: 'Sign in with Google', disabled: busy });
-      btn.addEventListener('click', () => act('sign in', async () => {
-        let result;
-        if (PiNative.available) {
-          result = await PiAccount.signIn();
-        } else {
-          const email = prompt('Dev sign-in: email');
-          if (!email) return '';
-          result = await PiAccount.signInDev(email);
-        }
-        return result.claimed
-          ? `Added ${RunInfo.num(result.claimed)} ${result.claimed === 1 ? 'run' : 'runs'} from this device to your account.`
-          : '';
+      const row = el('div', { className: 'account-actions' });
+      // Sign in with Google is the primary action: it gives the same account
+      // as on the web, and so does Play Games for a player who shares their
+      // Google account. The Play Games button is for a player who didn't
+      // (an account with no email), and only in an app built with Play Games.
+      const google = el('button', { type: 'button', className: 'btn primary', textContent: 'Sign in with Google', disabled: busy });
+      google.addEventListener('click', () => act('sign in', async () => {
+        if (PiNative.available) return claimedText(await PiAccount.signIn());
+        const email = prompt('Dev sign-in: email');
+        if (!email) return '';
+        return claimedText(await PiAccount.signInDev(email));
       }));
-      parts.push(btn);
+      row.append(google);
+      if (PiAccount.canSignInPlay()) {
+        const play = el('button', { type: 'button', className: 'btn', textContent: 'Sign in with Google Play Games', disabled: busy });
+        play.addEventListener('click', () => act('sign in', async () => claimedText(await PiAccount.signInPlay())));
+        row.append(play);
+      }
+      parts.push(row);
     } else {
       // A user who signed in with Google Play Games and didn't share their
       // Google account has no email.
@@ -142,7 +166,7 @@
         PiSync.syncNow();
       });
       const out = el('button', { type: 'button', className: 'link-btn', textContent: 'Sign out', disabled: busy });
-      out.addEventListener('click', () => act('sign out', async () => { await PiAccount.signOut(); return 'Signed out. Sign in again to see the runs in your account.'; }));
+      out.addEventListener('click', () => act('sign out', async () => { await PiAccount.signOut(); return signedOutText(user); }));
       const del = el('button', { type: 'button', className: 'link-btn danger', textContent: 'Delete account…', disabled: busy });
       del.addEventListener('click', () => {
         const which = user.email ? `account ${user.email}` : 'your Pi Checker account';
@@ -160,10 +184,16 @@
 
   PiAccount.ready.then(render);
   PiAccount.onChange(render);
-  // PiSync calls this when a sync starts and when it ends; only an ended
-  // sync can have changed the runs.
-  PiSync.onChange((s) => {
+  // PiSync calls this when a sync starts and when it ends. History reads the
+  // runs again on both (PiStats.reload does nothing when neither the user
+  // nor the runs changed): a sync that ended may have changed the runs, and
+  // one that starts may follow a sign-in that gave this device's runs to the
+  // account (finishSignIn in sync.js starts the sync after that). The Play
+  // Games sign-in at load has no act() to reload History. PiAccount.onChange
+  // is too early for this: it comes before those runs are given to the
+  // account.
+  PiSync.onChange(() => {
     render();
-    if (!s.running && window.PiStats) PiStats.reload();
+    if (window.PiStats) PiStats.reload();
   });
 })();

@@ -4,7 +4,8 @@
 //   kept by the app (PiNative session/setSession), out of the WebView's
 //   storage and out of Android's backup. In an app built with Google Play
 //   Games, a page opened with no one signed in signs in through Play Games
-//   by itself (see signInWithPlayGames).
+//   by itself (see signInWithPlayGames), and the Account section has a
+//   Sign in with Google Play Games button (signInPlay).
 // PiSync: sends this user's finished runs to the server and fetches the runs
 //   made on their other devices. Runs are stored on the server once and never
 //   changed there (see the server API in pi-checker-android/DESIGN.md).
@@ -21,7 +22,9 @@ window.PiAccount = (() => {
   // Set when the user presses Sign out or deletes the account on this
   // device, so the Play Games sign-in at load doesn't sign them straight
   // back in. Removed by the next sign-in. A session the server ended (401)
-  // leaves it unset.
+  // leaves it unset. It is in localStorage, which Android's backup and
+  // device transfer copy (the session is not), so a new phone can start
+  // with it set; the user then presses Sign in with Google Play Games once.
   const SIGNED_OUT_KEY = 'pi-signed-out';
   // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
   // sign-in; the server moves it later on each use, so the session is kept
@@ -33,11 +36,10 @@ window.PiAccount = (() => {
   // at 25 KB a second (a 2 MB run gets 80 s more).
   const TIMEOUT_MS = 30000;
   const SEND_BYTES_PER_MS = 25;
-  // The number of sign-ins started on this page, and of those still running.
-  // A Play Games sign-in at load drops its result when another sign-in
-  // started after it (the user pressed Sign in with Google meanwhile).
-  let signIns = 0;
-  let signInsRunning = 0;
+  // The sign-ins the user started (a button press) that are still running,
+  // as promises. The Play Games sign-in at load waits for these to end
+  // before it uses its result (see signInWithPlayGames).
+  const userSignIns = new Set();
   let playTried = false;   // the Play Games sign-in at load has started
 
   function devApi() {
@@ -62,6 +64,12 @@ window.PiAccount = (() => {
   // Whether this page can sign in at all (the app, or a dev setup).
   function canSignIn() {
     return PiNative.available || !!devApi();
+  }
+
+  // Whether this page can sign in with Google Play Games: in the app, when it
+  // is built with Play Games (platform()'s `play`).
+  function canSignInPlay() {
+    return PiNative.available && !!window.PiPlatform && PiPlatform.play === true;
   }
 
   async function loadSession() {
@@ -198,15 +206,21 @@ window.PiAccount = (() => {
     });
   }
 
-  // Runs fn as a sign-in started by the user (see signIns).
+  // Runs fn as a sign-in started by the user (see userSignIns).
   async function userSignIn(fn) {
-    signIns += 1;
-    signInsRunning += 1;
+    const running = fn();
+    userSignIns.add(running);
     try {
-      return await fn();
+      return await running;
     } finally {
-      signInsRunning -= 1;
+      userSignIns.delete(running);
     }
+  }
+
+  // Resolves once no sign-in started by the user is running, however each
+  // one ended.
+  async function userSignInsEnded() {
+    while (userSignIns.size) await Promise.allSettled([...userSignIns]);
   }
 
   function signIn() {
@@ -225,30 +239,53 @@ window.PiAccount = (() => {
     });
   }
 
+  // Sign in with Google Play Games, from the Account section's button. The
+  // app may show Play Games' own screens first. This is the only way back
+  // into an account that Play Games made without the player's Google
+  // account (no email): Sign in with Google finds a different account.
+  function signInPlay() {
+    return userSignIn(async () => {
+      const { code } = await PiNative.call('playSignIn', { interactive: true });
+      const { data } = await api('POST', '/v1/auth/play', { code }, { session: null });
+      return finishSignIn(data);
+    });
+  }
+
   // Signs in through Google Play Games when the page loads, with no button
   // to press, at most once per page load. Only in the app, when it is built
-  // with Play Games (platform()'s `play`), no one is signed in, the user
-  // hasn't pressed Sign out on this device, and no other sign-in is running.
+  // with Play Games (canSignInPlay), no one is signed in, the user hasn't
+  // pressed Sign out on this device, and no other sign-in is running.
   // The app's playSignIn has no time limit (Play Games may show its own
-  // screens first), so `ready` doesn't wait for this. If the user starts a
-  // sign-in meanwhile (Sign in with Google), that one is kept: this one
-  // drops its result, and ends the server session it may have got.
+  // screens first), so `ready` doesn't wait for this.
+  // If the user presses a sign-in button meanwhile, this waits for that
+  // sign-in to end before each step that uses its result (sending the code,
+  // and keeping the session). When the page then has a session, or the user
+  // has pressed Sign out since, this drops its result and ends the server
+  // session it may have got. A sign-in the user cancelled, or that failed,
+  // doesn't stop this one.
   // A failure only writes a line to the console; the page stays signed out.
   async function signInWithPlayGames() {
-    if (playTried || !PiNative.available || !(window.PiPlatform && PiPlatform.play === true)) return;
-    if (session || signInsRunning || signedOutHere()) return;
+    if (playTried || !canSignInPlay()) return;
+    if (session || userSignIns.size || signedOutHere()) return;
     playTried = true;
-    const mine = ++signIns;
-    const overtaken = () => signIns !== mine || !!session;
+    // The reason to drop this sign-in's result, or null to go on.
+    const notUsed = async () => {
+      await userSignInsEnded();
+      if (session) return 'another sign-in started first';
+      if (signedOutHere()) return 'Sign out was pressed meanwhile';
+      return null;
+    };
     try {
       const { code } = await PiNative.call('playSignIn', { interactive: false });
-      if (overtaken()) {
-        console.info('Play Games sign-in not used: another sign-in started first');
+      let why = await notUsed();
+      if (why) {
+        console.info('Play Games sign-in not used: ' + why);
         return;
       }
       const { data } = await api('POST', '/v1/auth/play', { code }, { session: null });
-      if (overtaken()) {
-        console.info('Play Games sign-in not used: another sign-in started first');
+      why = await notUsed();
+      if (why) {
+        console.info('Play Games sign-in not used: ' + why);
         api('POST', '/v1/auth/logout', undefined, { session: { token: data.token } }).catch(() => {});
         return;
       }
@@ -290,7 +327,7 @@ window.PiAccount = (() => {
   ready.then(signInWithPlayGames);
 
   return {
-    ready, canSignIn, apiBase, api, userId, user, signIn, signInDev, signOut, deleteAccount,
+    ready, canSignIn, canSignInPlay, apiBase, api, userId, user, signIn, signInDev, signInPlay, signOut, deleteAccount,
     // The current session object; a new object for each sign-in.
     session: () => session,
     onChange(fn) { listeners.add(fn); },

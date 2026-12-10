@@ -12,6 +12,8 @@ const SESSION_KEY = 'test-app-session';
 const SIGNED_OUT_KEY = 'pi-signed-out';
 const PLAY_CODE = { result: { code: 'play-code-1' } };
 const NOT_SIGNED_IN = { error: 'Not signed in to Play Games on this phone', code: 'not-signed-in' };
+const GOOGLE_TOKEN = { result: { idToken: 'google:g@example.com' } };
+const GOOGLE_CANCELLED = { error: 'Sign-in cancelled', code: 'cancelled' };
 
 function localRun(id, owner, extra = {}) {
   const startedAt = Date.now() - 3600000 + Number(id.replace(/\D/g, '') || 0) * 1000;
@@ -119,12 +121,20 @@ function gate() {
 
 // The app's bridge, as in tests/app-bridge.spec.js. Each load records its
 // calls in window.appCalls. platform() reports `play`, or leaves it out when
-// play is 'absent'. playSignIn answers with playAnswer ({result} or {error, code}),
-// or, with holdPlay, waits until the test calls window.answerPlay(answer).
-async function fakeApp(page, baseURL, { play = true, playAnswer = PLAY_CODE, holdPlay = false } = {}) {
-  await page.addInitScript(({ apiBase, play, playAnswer, holdPlay, SESSION_KEY }) => {
+// play is 'absent'. playSignIn at load ({interactive: false}) answers with
+// playAnswer ({result} or {error, code}), or, with holdPlay, waits until the
+// test calls window.answerPlay(answer); from the Sign in with Google Play
+// Games button ({interactive: true}) it answers with buttonAnswer. signIn
+// (Sign in with Google) answers with googleAnswer, or, with holdGoogle,
+// waits until the test calls window.answerGoogle(answer).
+async function fakeApp(page, baseURL, {
+  play = true, playAnswer = PLAY_CODE, holdPlay = false, buttonAnswer = PLAY_CODE,
+  googleAnswer = GOOGLE_TOKEN, holdGoogle = false,
+} = {}) {
+  await page.addInitScript(({ apiBase, play, playAnswer, holdPlay, buttonAnswer, googleAnswer, holdGoogle, SESSION_KEY }) => {
     window.appCalls = [];
     window.answerPlay = null;
+    window.answerGoogle = null;
     const reply = (id, answer) => setTimeout(() => window.PiApp.onmessage({ data: JSON.stringify({ id, ...answer }) }), 0);
     window.PiApp = {
       onmessage: null,
@@ -144,16 +154,18 @@ async function fakeApp(page, baseURL, { play = true, playAnswer = PLAY_CODE, hol
             else localStorage.removeItem(SESSION_KEY);
             return reply(msg.id, { result: true });
           case 'playSignIn':
+            if (msg.args.interactive) return reply(msg.id, buttonAnswer);
             if (holdPlay) { window.answerPlay = answer => reply(msg.id, answer); return undefined; }
             return reply(msg.id, playAnswer);
           case 'signIn':
-            return reply(msg.id, { result: { idToken: 'google:g@example.com' } });
+            if (holdGoogle) { window.answerGoogle = answer => reply(msg.id, answer); return undefined; }
+            return reply(msg.id, googleAnswer);
           default:
             return reply(msg.id, { result: true });
         }
       },
     };
-  }, { apiBase: baseURL + API, play, playAnswer, holdPlay, SESSION_KEY });
+  }, { apiBase: baseURL + API, play, playAnswer, holdPlay, buttonAnswer, googleAnswer, holdGoogle, SESSION_KEY });
 }
 
 // Puts these runs and localStorage entries on the device, from the Replay
@@ -182,6 +194,11 @@ function watch(page) {
 
 const appCalls = (page, method) => page.evaluate(m => window.appCalls.filter(c => c.method === m).map(c => c.args), method);
 const section = page => page.locator('#account-section');
+const button = (page, name) => section(page).getByRole('button', { name, exact: true });
+const googleButton = page => button(page, 'Sign in with Google');
+const playButton = page => button(page, 'Sign in with Google Play Games');
+// The runs History lists.
+const listedRuns = page => page.locator('#runs-table tbody tr');
 const accountLine = page => page.locator('#account-section .account-line');
 const signedOutFlag = page => page.evaluate(k => localStorage.getItem(k), SIGNED_OUT_KEY);
 
@@ -196,8 +213,14 @@ function localRuns(page) {
     .sort((a, b) => a.id.localeCompare(b.id)));
 }
 
-// What the Account section shows when no one is signed in.
-const SIGNED_OUT_TEXT = 'Account\nSign in to back up your runs and see them on your other devices.\nSign in with Google';
+// What the Account section shows when no one is signed in: in an app built
+// with Play Games, and in one built without it or outside the app.
+const SIGNED_OUT_NOTE = 'Sign in to back up your runs and see them on your other devices.';
+const SIGNED_OUT_PLAY_TEXT = `Account\n${SIGNED_OUT_NOTE}\nSign in with Google\nSign in with Google Play Games`;
+const SIGNED_OUT_TEXT = `Account\n${SIGNED_OUT_NOTE}\nSign in with Google`;
+// The message after Sign out for an account with no email.
+const NO_EMAIL_SIGNED_OUT = 'Signed out. Sign in with Google Play Games to see the runs in this account again. ' +
+  'Signing in with Google uses a different account.';
 
 test('at load the app signs in with Play Games, claims this device\'s runs and syncs them', async ({ page, baseURL }) => {
   const s = stubServer();
@@ -274,11 +297,12 @@ test('no Play Games sign-in when signed in, after Sign out on this device, or in
   await page.evaluate(k => localStorage.setItem(k, '1'), SIGNED_OUT_KEY);
   await page.reload();
   await page.evaluate(() => PiAccount.ready);
-  await expect(section(page)).toHaveText(SIGNED_OUT_TEXT, { useInnerText: true });
+  await expect(section(page)).toHaveText(SIGNED_OUT_PLAY_TEXT, { useInnerText: true });
   expect(await appCalls(page, 'playSignIn')).toEqual([]);
   await page.evaluate(k => localStorage.removeItem(k), SIGNED_OUT_KEY);
 
   // Built without Play Games: platform() reports play false, or leaves it out.
+  // Only Sign in with Google is offered.
   for (const play of [false, 'absent']) {
     const other = await page.context().newPage();
     await routeServer(other, s);
@@ -333,8 +357,9 @@ for (const f of FAILURES) {
     expect(seen.lines[0]).toMatch(new RegExp(`^warning: Play Games sign-in failed \\(${f.line}\\): `));
     expect(s.sent('POST', '/v1/auth/play')).toHaveLength(f.server ? 1 : 0);
     await page.waitForTimeout(200);
-    await expect(section(page)).toHaveText(SIGNED_OUT_TEXT, { useInnerText: true });
-    await expect(section(page).locator('button', { hasText: 'Sign in with Google' })).toBeEnabled();
+    await expect(section(page)).toHaveText(SIGNED_OUT_PLAY_TEXT, { useInnerText: true });
+    await expect(googleButton(page)).toBeEnabled();
+    await expect(playButton(page)).toBeEnabled();
     expect(await page.evaluate(() => PiAccount.session())).toBeNull();
     expect(await appCalls(page, 'setSession')).toEqual([]);
     expect(await localRuns(page)).toEqual([{ id: 'd-1', owner: null, synced: false }]);
@@ -351,7 +376,7 @@ test('Sign in with Google pressed while the app\'s playSignIn is pending: the Go
   await open(page, baseURL, { app: { holdPlay: true } });
   await expect.poll(() => page.evaluate(() => typeof window.answerPlay)).toBe('function');
 
-  await section(page).locator('button', { hasText: 'Sign in with Google' }).click();
+  await googleButton(page).click();
   await expect(accountLine(page)).toHaveText('Signed in as g@example.com');
   await page.evaluate(a => window.answerPlay(a), PLAY_CODE);
   await expect.poll(() => seen.lines).toEqual(['info: Play Games sign-in not used: another sign-in started first']);
@@ -372,7 +397,7 @@ test('Sign in with Google pressed while the server has the Play Games code: the 
   await open(page, baseURL);
   await expect.poll(() => g.held).toBe(1);
 
-  await section(page).locator('button', { hasText: 'Sign in with Google' }).click();
+  await googleButton(page).click();
   await expect(accountLine(page)).toHaveText('Signed in as g@example.com');
   g.release();
   await expect.poll(() => seen.lines).toEqual(['info: Play Games sign-in not used: another sign-in started first']);
@@ -414,13 +439,13 @@ test('after Sign out, reloading makes no attempt; Sign in with Google clears tha
 
   await page.reload();
   await page.evaluate(() => PiAccount.ready);
-  await expect(section(page)).toHaveText(SIGNED_OUT_TEXT, { useInnerText: true });
+  await expect(section(page)).toHaveText(SIGNED_OUT_PLAY_TEXT, { useInnerText: true });
   expect(await appCalls(page, 'playSignIn')).toEqual([]);
   expect(s.sent('POST', '/v1/auth/play')).toHaveLength(1);
 
   // A sign-in removes the flag, so a later load (signed out by the server,
   // not by the user) signs in with Play Games again.
-  await section(page).locator('button', { hasText: 'Sign in with Google' }).click();
+  await googleButton(page).click();
   await expect(accountLine(page)).toHaveText('Signed in as g@example.com');
   expect(await signedOutFlag(page)).toBeNull();
 });
@@ -430,7 +455,7 @@ test('a session the server ended (401) doesn\'t stop the next load signing in wi
   await routeServer(page, s);
   const gone = { token: 'token-ended', expiresAt: Date.now() + 86400000, user: { id: 'user-p', email: 'p@example.com' } };
   await open(page, baseURL, { session: gone });
-  await expect(section(page)).toHaveText(SIGNED_OUT_TEXT, { useInnerText: true });
+  await expect(section(page)).toHaveText(SIGNED_OUT_PLAY_TEXT, { useInnerText: true });
   expect(await appCalls(page, 'playSignIn')).toEqual([]);
   expect(await signedOutFlag(page)).toBeNull();
 
@@ -454,7 +479,206 @@ test('deleting the account stops the next load signing in with Play Games', asyn
 
   await page.reload();
   await page.evaluate(() => PiAccount.ready);
-  await expect(section(page)).toHaveText(SIGNED_OUT_TEXT, { useInnerText: true });
+  await expect(section(page)).toHaveText(SIGNED_OUT_PLAY_TEXT, { useInnerText: true });
   expect(await appCalls(page, 'playSignIn')).toEqual([]);
   expect(s.sent('POST', '/v1/auth/play')).toHaveLength(1);
+});
+
+// Item A: Sign in with Google Play Games, for a user signed out on this device.
+
+test('an account with no email: after Sign out, Sign in with Google Play Games signs in to it again', async ({ page, baseURL }) => {
+  const s = stubServer();
+  s.player = { id: 'user-p', email: null };
+  await routeServer(page, s);
+  const seen = watch(page);
+  await open(page, baseURL, { runs: [localRun('d-1', null)] });
+  await expect(accountLine(page)).toHaveText('Signed in with Google Play Games');
+  await synced(page);
+  await expect(listedRuns(page)).toHaveCount(1);
+
+  // The message names the button that signs in to this account.
+  await button(page, 'Sign out').click();
+  await expect(section(page).locator('.account-message')).toHaveText(NO_EMAIL_SIGNED_OUT);
+  await expect(section(page)).toHaveText(`${SIGNED_OUT_PLAY_TEXT}\n${NO_EMAIL_SIGNED_OUT}`, { useInnerText: true });
+  expect(await signedOutFlag(page)).toBe('1');
+
+  // The next load makes no attempt at load. A run made while signed out
+  // joins the account at the next sign-in.
+  await page.reload();
+  await page.evaluate(() => PiAccount.ready);
+  await expect(section(page)).toHaveText(SIGNED_OUT_PLAY_TEXT, { useInnerText: true });
+  expect(await appCalls(page, 'playSignIn')).toEqual([]);
+  await page.evaluate(r => RunStore.put(r), localRun('d-2', null));
+
+  await playButton(page).click();
+  await expect(accountLine(page)).toHaveText('Signed in with Google Play Games');
+  await expect(section(page).locator('.account-message')).toHaveText('Added 1 run from this device to your account.');
+  expect(await appCalls(page, 'playSignIn')).toEqual([{ interactive: true }]);
+  expect(s.sent('POST', '/v1/auth/play').map(r => JSON.parse(r.body))).toEqual([{ code: 'play-code-1' }, { code: 'play-code-1' }]);
+  expect(await page.evaluate(() => PiAccount.userId())).toBe('user-p');
+  expect(await signedOutFlag(page)).toBeNull();
+  await synced(page);
+  await expect(listedRuns(page)).toHaveCount(2);
+  expect(s.storedIds('user-p')).toEqual(['d-1', 'd-2']);
+  expect(seen).toEqual({ lines: [], errors: [] });
+});
+
+test('an account with no email, in a build without Play Games: Sign out says only "Signed out."', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await routeServer(page, s);
+  const p = s.signIn('user-p', null);
+  await open(page, baseURL, { session: p, app: { play: false } });
+  await expect(accountLine(page)).toHaveText('Signed in with Google Play Games');
+  await synced(page);
+
+  await button(page, 'Sign out').click();
+  await expect(section(page)).toHaveText(`${SIGNED_OUT_TEXT}\nSigned out.`, { useInnerText: true });
+  expect(await appCalls(page, 'playSignIn')).toEqual([]);
+});
+
+const BUTTON_FAILURES = [
+  { name: 'the app answers that the player cancelled', app: { buttonAnswer: { error: 'Play Games sign-in cancelled', code: 'not-signed-in' } }, posts: 0, message: 'Couldn\'t sign in: Play Games sign-in cancelled' },
+  { name: 'the server refuses the code', server: { status: 401, body: { error: 'Google refused the code.' } }, posts: 1, message: 'Couldn\'t sign in: Google refused the code.' },
+];
+
+for (const f of BUTTON_FAILURES) {
+  test(`Sign in with Google Play Games, when ${f.name}: the message says why, and the page stays signed out`, async ({ page, baseURL }) => {
+    const s = stubServer();
+    if (f.server) s.hooks.push(async r => (r.path === '/v1/auth/play' ? f.server : undefined));
+    await routeServer(page, s);
+    const seen = watch(page);
+    await open(page, baseURL, { runs: [localRun('d-1', null)], storage: { [SIGNED_OUT_KEY]: '1' }, app: f.app });
+
+    await playButton(page).click();
+    await expect(section(page).locator('.account-message')).toHaveText(f.message);
+    await expect(section(page)).toHaveText(`${SIGNED_OUT_PLAY_TEXT}\n${f.message}`, { useInnerText: true });
+    await expect(playButton(page)).toBeEnabled();
+    await expect(googleButton(page)).toBeEnabled();
+    expect(await appCalls(page, 'playSignIn')).toEqual([{ interactive: true }]);
+    expect(s.sent('POST', '/v1/auth/play')).toHaveLength(f.posts);
+    expect(await page.evaluate(() => PiAccount.session())).toBeNull();
+    expect(await localRuns(page)).toEqual([{ id: 'd-1', owner: null, synced: false }]);
+    expect(await signedOutFlag(page)).toBe('1');
+    expect(seen).toEqual({ lines: [], errors: [] });
+  });
+}
+
+// Item B: a Sign in with Google press during the Play Games sign-in at load
+// wins only if it ends with a session.
+
+test('Sign in with Google cancelled while the app\'s playSignIn is pending: the Play Games sign-in goes ahead', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await routeServer(page, s);
+  const seen = watch(page);
+  await open(page, baseURL, { runs: [localRun('d-1', null)], app: { holdPlay: true, googleAnswer: GOOGLE_CANCELLED } });
+  await expect.poll(() => page.evaluate(() => typeof window.answerPlay)).toBe('function');
+
+  await googleButton(page).click();
+  await expect.poll(() => appCalls(page, 'signIn')).toHaveLength(1);
+  await expect(googleButton(page)).toBeEnabled();
+  await page.evaluate(a => window.answerPlay(a), PLAY_CODE);
+
+  await expect(accountLine(page)).toHaveText('Signed in as p@example.com');
+  await synced(page);
+  expect(s.sent('POST', '/v1/auth/play')).toHaveLength(1);
+  expect(await localRuns(page)).toEqual([{ id: 'd-1', owner: 'user-p', synced: true }]);
+  expect(seen).toEqual({ lines: [], errors: [] });
+});
+
+for (const outcome of ['cancelled', 'signed in']) {
+  test(`Sign in with Google still open when the Play Games code arrives, then ${outcome}: the Play Games sign-in waits for it`, async ({ page, baseURL }) => {
+    const s = stubServer();
+    await routeServer(page, s);
+    const seen = watch(page);
+    await open(page, baseURL, { app: { holdPlay: true, holdGoogle: true } });
+    await expect.poll(() => page.evaluate(() => typeof window.answerPlay)).toBe('function');
+
+    await googleButton(page).click();
+    await expect.poll(() => page.evaluate(() => typeof window.answerGoogle)).toBe('function');
+    await page.evaluate(a => window.answerPlay(a), PLAY_CODE);
+    await page.waitForTimeout(200);
+    // The code waits for Sign in with Google to end.
+    expect(s.sent('POST', '/v1/auth/play')).toEqual([]);
+    expect(await page.evaluate(() => PiAccount.session())).toBeNull();
+
+    await page.evaluate(a => window.answerGoogle(a), outcome === 'cancelled' ? GOOGLE_CANCELLED : GOOGLE_TOKEN);
+    if (outcome === 'cancelled') {
+      await expect(accountLine(page)).toHaveText('Signed in as p@example.com');
+      await synced(page);
+      expect(s.sent('POST', '/v1/auth/play')).toHaveLength(1);
+      expect(seen).toEqual({ lines: [], errors: [] });
+    } else {
+      await expect(accountLine(page)).toHaveText('Signed in as g@example.com');
+      await expect.poll(() => seen.lines).toEqual(['info: Play Games sign-in not used: another sign-in started first']);
+      await synced(page);
+      expect(s.sent('POST', '/v1/auth/play')).toEqual([]);
+      expect(await page.evaluate(() => PiAccount.userId())).toBe('user-g');
+      expect(seen.errors).toEqual([]);
+    }
+  });
+}
+
+test('Sign in with Google cancelled while the server has the Play Games code: the Play Games session is kept', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const g = gate();
+  s.hooks.push(async r => { if (r.path === '/v1/auth/play' && g.held++ === 0) await g.opened; });
+  await routeServer(page, s);
+  const seen = watch(page);
+  await open(page, baseURL, { app: { googleAnswer: GOOGLE_CANCELLED } });
+  await expect.poll(() => g.held).toBe(1);
+
+  await googleButton(page).click();
+  await expect.poll(() => appCalls(page, 'signIn')).toHaveLength(1);
+  await expect(googleButton(page)).toBeEnabled();
+  g.release();
+
+  await expect(accountLine(page)).toHaveText('Signed in as p@example.com');
+  await synced(page);
+  expect(s.sent('POST', '/v1/auth/logout')).toEqual([]);
+  expect([...s.tokens.values()]).toEqual(['user-p']);
+  expect(await page.evaluate(() => PiAccount.userId())).toBe('user-p');
+  expect(seen).toEqual({ lines: [], errors: [] });
+});
+
+test('Sign in with Google, then Sign out, while the app\'s playSignIn is pending: the page stays signed out', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await routeServer(page, s);
+  const seen = watch(page);
+  await open(page, baseURL, { app: { holdPlay: true } });
+  await expect.poll(() => page.evaluate(() => typeof window.answerPlay)).toBe('function');
+
+  await googleButton(page).click();
+  await expect(accountLine(page)).toHaveText('Signed in as g@example.com');
+  await button(page, 'Sign out').click();
+  await expect(section(page).locator('.account-message')).toHaveText('Signed out. Sign in again to see the runs in your account.');
+  await page.evaluate(a => window.answerPlay(a), PLAY_CODE);
+
+  await expect.poll(() => seen.lines).toEqual(['info: Play Games sign-in not used: Sign out was pressed meanwhile']);
+  expect(s.sent('POST', '/v1/auth/play')).toEqual([]);
+  expect(await page.evaluate(() => PiAccount.session())).toBeNull();
+  expect(await signedOutFlag(page)).toBe('1');
+  expect(seen.errors).toEqual([]);
+});
+
+// Item C: History lists the account's runs once the Play Games sign-in at
+// load has claimed them, without waiting for the sync to end.
+
+test('History lists the account\'s runs as soon as the Play Games sign-in at load claims them', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const g = gate();
+  s.hooks.push(async r => { if (r.method === 'GET' && r.path === '/v1/me' && g.held++ === 0) await g.opened; });
+  await routeServer(page, s);
+  const synced1 = Date.now() - 1000;
+  await open(page, baseURL, {
+    runs: [localRun('s-1', 'user-p', { syncedAt: synced1 }), localRun('s-2', 'user-p', { syncedAt: synced1 }), localRun('d-1', null)],
+  });
+  await expect(accountLine(page)).toHaveText('Signed in as p@example.com');
+  await expect.poll(() => g.held).toBe(1);
+  // The sync is still waiting for the server.
+  expect(await page.evaluate(() => PiSync.status.running)).toBe(true);
+  await expect(listedRuns(page)).toHaveCount(3);
+
+  g.release();
+  await synced(page);
+  await expect(listedRuns(page)).toHaveCount(3);
 });
