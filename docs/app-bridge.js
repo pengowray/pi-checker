@@ -1,7 +1,11 @@
 // Calls into the Android app, when the page runs inside it. The app adds a
 // `PiApp` object to the page (androidx.webkit addWebMessageListener, allowed
 // for the app's own pages only). A call is one JSON message
-// {id, method, args}; the app answers {id, result} or {id, error, code}.
+// {id, method, args}; the app answers {id, result} or {id, error, code},
+// with an optional detail: a short technical name for the cause, such as
+// the Google Play services status NETWORK_ERROR (playSignIn's failed). A
+// failed call rejects with an Error whose message is error, and whose code
+// and detail (null when the app sent none) are the app's.
 //
 // Outside the app, PiNative.available is false and every call fails.
 'use strict';
@@ -21,6 +25,7 @@ window.PiNative = (() => {
       if (msg.error) {
         const err = new Error(msg.error);
         err.code = msg.code || 'error';
+        err.detail = typeof msg.detail === 'string' && msg.detail ? msg.detail : null;
         p.reject(err);
       } else {
         p.resolve(msg.result);

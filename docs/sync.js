@@ -24,7 +24,7 @@ window.PiAccount = (() => {
   // back in. Removed by the next sign-in. A session the server ended (401)
   // leaves it unset. The value is 'play' after Sign out of an account with
   // no email, which only Sign in with Google Play Games reaches (the
-  // Account section then shows that button first; see playSignInFirst),
+  // Account section then fills that button; see playSignInPrimary),
   // and '1' after any other Sign out or Delete account. It is in
   // localStorage, which Android's backup and device transfer copy (the
   // session is not), so a new phone can start with it set; the user then
@@ -82,11 +82,11 @@ window.PiAccount = (() => {
     return PiNative.available && !!window.PiPlatform && PiPlatform.play === true;
   }
 
-  // Whether the Account section shows Sign in with Google Play Games first,
-  // as its primary button: the last Sign out on this device was of an
-  // account with no email (see SIGNED_OUT_KEY), and this page can sign in
-  // with Play Games.
-  function playSignInFirst() {
+  // Whether the Account section fills Sign in with Google Play Games, as its
+  // primary button, instead of Sign in with Google: the last Sign out on
+  // this device was of an account with no email (see SIGNED_OUT_KEY), and
+  // this page can sign in with Play Games.
+  function playSignInPrimary() {
     return canSignInPlay() && signedOutValue() === 'play';
   }
 
@@ -348,8 +348,10 @@ window.PiAccount = (() => {
   ready.then(signInWithPlayGames);
 
   return {
-    ready, canSignIn, canSignInPlay, playSignInFirst, apiBase, api, userId, user,
+    ready, canSignIn, canSignInPlay, playSignInPrimary, apiBase, api, userId, user,
     signIn, signInDev, signInPlay, signOut, deleteAccount,
+    // How long a request waits for the server (see TIMEOUT_MS), in seconds.
+    timeoutSeconds: TIMEOUT_MS / 1000,
     // The current session object; a new object for each sign-in.
     session: () => session,
     onChange(fn) { listeners.add(fn); },
