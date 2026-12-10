@@ -973,6 +973,8 @@ function attemptModeChange(newMode) {
 }
 
 function clearSession() {
+  // record.js closes the run that is ending, before its entries go.
+  if (window.PiRecorder) PiRecorder.beforeClear();
   if (state.autoCheckTimer) {
     clearTimeout(state.autoCheckTimer);
     state.autoCheckTimer = null;
@@ -2404,6 +2406,9 @@ function computeEntryFingerprint(e, ctx, hasSpaceAfter) {
 }
 
 function render() {
+  // render() follows every change to the run, so record.js notes the
+  // changes here, before drawing.
+  if (window.PiRecorder) PiRecorder.observe();
   // Move the cursor out of any group it was placed inside on the previous
   // render — the group may be about to be torn down (ctx wipe or trailing-
   // group trim) and would take the cursor with it. Also strip any stale
@@ -2911,6 +2916,18 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') tickTime();
 });
 
+// The run's clock in seconds, as the game shows it: frozen once the run has
+// ended or practice is paused, and 0 before the first digit.
+function runElapsedSeconds() {
+  if (state.startTime === null) return 0;
+  if (state.sequenceComplete) return state.completeFrozenAt;
+  if (state.sprintEnded && state.mode === 'sprint') return state.sprintFrozenAt;
+  if (state.hardcoreFailed && state.mode === 'hardcore') return state.hardcoreFrozenAt;
+  if (state.bulletGameOver && state.mode === 'bullet') return state.bulletFrozenAt;
+  if (state.practicePaused && state.mode === 'practice') return state.practicePauseDisplayedAt;
+  return (performance.now() - state.startTime) / 1000;
+}
+
 function tickTime() {
   catchUpSuspendedTime();
   if (state.startTime === null) {
@@ -2931,20 +2948,7 @@ function tickTime() {
       }
     }
 
-    let elapsed;
-    if (state.sequenceComplete) {
-      elapsed = state.completeFrozenAt;
-    } else if (state.sprintEnded && state.mode === 'sprint') {
-      elapsed = state.sprintFrozenAt;
-    } else if (state.hardcoreFailed && state.mode === 'hardcore') {
-      elapsed = state.hardcoreFrozenAt;
-    } else if (state.bulletGameOver && state.mode === 'bullet') {
-      elapsed = state.bulletFrozenAt;
-    } else if (state.practicePaused && state.mode === 'practice') {
-      elapsed = state.practicePauseDisplayedAt;
-    } else {
-      elapsed = (performance.now() - state.startTime) / 1000;
-    }
+    const elapsed = runElapsedSeconds();
 
     statTime.classList.toggle('paused', state.mode === 'practice' && state.practicePaused);
 
