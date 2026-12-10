@@ -73,3 +73,10 @@ a.best-run { color: var(--accent); }
 .account-line { margin: 0 0 0.4rem; }
 .account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; }
 .account-message { margin: 0.6rem 0 0; font-size: 0.9rem; }
+
+/* On a phone the table keeps the columns needed to pick a run to replay;
+   the replay and the charts' tooltips show the rest. */
+@media (max-width: 600px) {
+  .runs-table .wide { display: none; }
+  .runs-table th { white-space: normal; }
+}

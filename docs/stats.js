@@ -507,10 +507,10 @@
         when,
         cell(RunInfo.modeName(r.seq, r.mode)),
         cell(RunInfo.num(s.reached), 'n num'),
-        cell(RunInfo.num(s.correct), 'n num'),
-        cell(RunInfo.num(s.wrong), 'n num'),
+        cell(RunInfo.num(s.correct), 'n num wide'),
+        cell(RunInfo.num(s.wrong), 'n num wide'),
         cell(RunInfo.clock(s.activeMs), 'n num'),
-        cell(END_LABEL[r.end] || r.end || ''),
+        cell(END_LABEL[r.end] || r.end || '', 'wide'),
         replay,
       );
       return tr;
