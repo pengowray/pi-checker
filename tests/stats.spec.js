@@ -14,7 +14,7 @@ async function seed(page, opts) {
 test('with no runs it says so', async ({ page }) => {
   await page.goto('/stats.html');
   await expect(page.locator('#empty')).toBeVisible();
-  await expect(page.locator('#empty')).toContainText('No runs saved on this device yet');
+  await expect(page.locator('#empty')).toHaveText('No runs recorded.');
   await expect(page.locator('#content')).toBeHidden();
 });
 
@@ -282,7 +282,7 @@ test('end labels: a run not ended yet, a run left, and why Fastest is empty', as
     makeRun({ id: 'left', end: 'left', startedAt: Date.now() - 60000, summary: short }),
   ]);
   await page.reload();
-  await expect(page.locator('#runs-table tbody td:nth-child(7)')).toHaveText(['In progress', 'Left the game']);
+  await expect(page.locator('#runs-table tbody td:nth-child(7)')).toHaveText(['In progress', 'Interrupted']);
   await expect(page.locator('.best-tile').nth(2)).toContainText('No run of at least 10 seconds and 10 correct digits yet');
 });
 

@@ -364,7 +364,7 @@
       tile(`Furthest ${unit()}`, far && RunInfo.num(far.v), far ? '' : none, far && far.r),
       tile('Longest streak', streak && RunInfo.num(streak.v), streak ? 'correct in a row' : none, streak && streak.r),
       tile('Fastest', fast && Math.round(fast.v), fast ? `correct ${unit(2)}/min` : noSpeed(), fast && fast.r),
-      tile('Time played', RunInfo.duration(totalMs), '', null, `${RunInfo.num(runs.length)} ${runs.length === 1 ? 'run' : 'runs'}`),
+      tile('Time spent', RunInfo.duration(totalMs), '', null, `${RunInfo.num(runs.length)} ${runs.length === 1 ? 'run' : 'runs'}`),
     );
   }
 
@@ -510,7 +510,7 @@
       ...baseOptions(t),
       tooltip: {
         ...baseOptions(t).tooltip,
-        formatter: p => `${new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(p.data[0]))}<br>${p.data[1]} min played`,
+        formatter: p => `${new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(p.data[0]))}<br>${p.data[1]} min spent`,
       },
       visualMap: {
         min: 1, max, calculable: false, orient: 'horizontal', left: 'center', bottom: 0,
@@ -532,7 +532,7 @@
       },
       series: [{ type: 'heatmap', coordinateSystem: 'calendar', data }],
     }, true);
-    els.days.setAttribute('aria-label', `Minutes played per day over the last 26 weeks, on ${data.length} days.`);
+    els.days.setAttribute('aria-label', `Minutes spent per day over the last 26 weeks, on ${data.length} days.`);
   }
 
   // From the timelines: for each sequence position, how many runs reached
@@ -1080,9 +1080,7 @@
 
   function render() {
     if (!allRuns.length) {
-      showEmpty(owner()
-        ? 'No runs in your account yet. Play a run to see it here.'
-        : 'No runs saved on this device yet. Play a run to see it here.');
+      showEmpty('No runs recorded.');
       return;
     }
     els.empty.hidden = true;

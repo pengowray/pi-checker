@@ -16,7 +16,7 @@ window.RunInfo = (() => {
     stopped: 'Stopped',
     complete: 'Finished',
     restart: 'Restarted',
-    left: 'Left the game',
+    left: 'Interrupted',
   };
   // A run with no end yet: its game page is open, or was left and hasn't
   // been closed by the next game page yet.
