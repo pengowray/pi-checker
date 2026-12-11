@@ -121,8 +121,18 @@ window.PiAccount = (() => {
     return null;
   }
 
+  // Makes s (or null) this page's session. The account of a session exists, so
+  // its id leaves the list of deleted accounts: a 401 had wrongly been taken to
+  // mean that the account was deleted (see sessionRefused). The sign-in after
+  // that can have been in another tab.
+  function useSession(s) {
+    session = s;
+    const ids = deletedIds();
+    if (ids.includes(userId())) setDeletedIds(ids.filter(id => id !== userId()));
+  }
+
   async function loadSession() {
-    session = await storedSession();
+    useSession(await storedSession());
     return session;
   }
 
@@ -172,7 +182,7 @@ window.PiAccount = (() => {
     const stored = await storedSession();
     if (!session || session.token !== token) return;
     if (stored && stored.token !== token) {
-      session = stored;
+      useSession(stored);
       listeners.forEach(fn => fn(session));
       if (window.PiSync) PiSync.syncNow();
     } else {
@@ -182,7 +192,7 @@ window.PiAccount = (() => {
   }
 
   async function saveSession(s) {
-    session = s;
+    useSession(s);
     if (devApi()) {
       if (s) localStorage.setItem(DEV_SESSION_KEY, JSON.stringify(s));
       else localStorage.removeItem(DEV_SESSION_KEY);
@@ -291,9 +301,6 @@ window.PiAccount = (() => {
 
   async function finishSignIn(data) {
     setSignedOutHere(null);
-    // The account exists, so a 401 was wrongly taken to mean that it was
-    // deleted (see sessionRefused).
-    if (deletedIds().includes(data.user.id)) setDeletedIds(deletedIds().filter(id => id !== data.user.id));
     await saveSession({ token: data.token, expiresAt: data.expiresAt, user: data.user });
     const claimed = await claimDeviceRuns();
     PiSync.syncNow();
@@ -481,16 +488,17 @@ window.PiAccount = (() => {
   }
 
   // Whether a page in this tab has finished deleting the account with this
-  // id, once a deletion under way has ended. Not when this device is signed
-  // in to that account: then it exists, and a 401 was wrongly taken to mean
-  // that it was deleted (see sessionRefused). The sign-in can have been in
-  // another tab, which doesn't change this tab's list of ids.
-  // Not for a sync to wait for: the deletion waits for the sync to end.
+  // id, once a deletion under way has ended. Not for a sync to wait for: the
+  // deletion waits for the sync to end.
   async function deletionFinished(id) {
     if (finishing) await finishing;
     if (!deletedIds().includes(id)) return false;
-    const stored = await storedSession();
-    return !stored || stored.user.id !== id;
+    // Another page finished it while this one was kept for Back, and resume
+    // hasn't read the stored session yet: this page signs out here, so that
+    // the message about the deletion comes after the change of account, which
+    // clears messages (account.js).
+    if (userId() === id) await leaveSession('1');
+    return true;
   }
 
   async function deleteHere(ids) {
@@ -535,11 +543,10 @@ window.PiAccount = (() => {
     const stored = await storedSession();
     if (session !== before) return; // a sign-in or sign-out on this page
     if ((stored && stored.token) !== (session && session.token)) {
-      session = stored;
+      useSession(stored);
       listeners.forEach(fn => fn(session));
     }
-    // Not the account signed in to now, which exists (see deletionFinished).
-    if (window.PiRecorder) PiRecorder.forgetOwners(deletedIds().filter(id => id !== userId()));
+    if (window.PiRecorder) PiRecorder.forgetOwners(deletedIds());
     await resumeDeletion();
     if (session) PiSync.syncNow();
   }

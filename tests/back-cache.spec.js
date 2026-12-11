@@ -263,7 +263,7 @@ const typeAfterReturn = digits => page.evaluate((digits) => {
 }, digits);
 const shownAfterReturn = () => page.evaluate(() => sessionStorage.getItem('test-shown'));
 
-test('a digit typed while the page loads itself again is not recorded', async () => {
+test('a digit typed while the page loads itself again is not added to the closed run', async () => {
   await typeDigits('1415');
   await typeAfterReturn('9');
   await openHistory();
@@ -277,8 +277,11 @@ test('a digit typed while the page loads itself again is not recorded', async ()
   await back('/');
   await expect(shown()).toHaveCount(0);
   await gameReady();
-  expect(await shownAfterReturn()).toBe('5');
-  expect(await runs()).toEqual(left);
+  // The display was cleared before the loading began. The digit is a run of its
+  // own when its last write, begun as the page went, was finished.
+  expect(await shownAfterReturn()).toBe('1');
+  expect((await runs()).filter(r => r.typed !== 1)).toEqual(left);
+  expect((await runs()).filter(r => !r.closed)).toEqual([]);
 });
 
 // The browser's Stop button, pressed while a page loads.
@@ -288,36 +291,79 @@ async function stopLoading() {
   await cdp.detach();
 }
 
-test('runs typed after the page was stopped while it loaded itself again are recorded', async () => {
-  await setMode('practice');
-  await typeDigits('1415');
-  await openHistory();
-  await page.evaluate(() => { location.href = 'index.html'; });
-  await at('/index.html');
-  await gameReady();
-  await back('/stats.html*');
-  slowFile = '/';
-  await back('/');
-  await page.waitForTimeout(400);
-  await stopLoading();
-  // The page stays as it was. The digits on the display are those of the run
-  // that the newer page closed, so a digit added to them is not recorded.
-  // Nor are digits typed after those are erased: the clock still runs from the
-  // start of that run.
-  await expect(shown()).toHaveCount(4);
-  expect(await page.evaluate(() => state.mode)).toBe('practice');
-  await page.keyboard.press('9');
-  for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
-  await expect(shown()).toHaveCount(0);
-  await typeDigits('1');
-  await page.locator('#reset-btn').click();
-  await typeDigits('141');
-  await page.locator('#reset-btn').click();
-  await typeDigits('14');
-  await page.evaluate(() => PiRecorder.flush());
-  await expect.poll(async () => (await runs()).map(r => [r.typed, r.closed, r.end]).sort())
-    .toEqual([[2, false, null], [3, true, 'restart'], [4, true, 'left']]);
-});
+const list = async () => (await runs()).map(r => [r.typed, r.closed, r.end]).sort();
+// activeMs of the run with this many digits.
+const activeMs = typed => page.evaluate(async n => (await RunStore.summaries()).find(r => r.summary.typed === n).summary.activeMs, typed);
+
+for (const erased of [false, true]) {
+  test(`runs typed after the page was stopped while it loaded itself again are recorded${erased ? ', with their own time when the old digits had been erased' : ''}`, async () => {
+    await setMode('practice');
+    await typeDigits('1415');
+    if (erased) {
+      await page.waitForTimeout(2500);
+      for (let i = 0; i < 4; i++) await page.keyboard.press('Backspace');
+    }
+    const old = erased ? 0 : 4;
+    await openHistory();
+    await page.evaluate(() => { location.href = 'index.html'; });
+    await at('/index.html');
+    await gameReady();
+    await back('/stats.html*');
+    slowFile = '/';
+    await back('/');
+    await page.waitForTimeout(400);
+    await stopLoading();
+    await expect(shown()).toHaveCount(0);
+    await typeDigits('14159');
+    await page.locator('#reset-btn').click();
+    await typeDigits('14');
+    await page.evaluate(() => PiRecorder.flush());
+    await expect.poll(list).toEqual([[old, true, 'left'], [2, false, null], [5, true, 'restart']].sort());
+    expect(await activeMs(5)).toBeLessThan(1500);
+    // The next game page closes the run in progress, though this page never
+    // finished loading itself again.
+    slowFile = null;
+    await page.reload();
+    await gameReady();
+    expect(await list()).toEqual([[old, true, 'left'], [2, true, 'left'], [5, true, 'restart']].sort());
+  });
+}
+
+for (const stops of [1, 2]) {
+  test(`a page left while it loads itself again, then stopped (${stops === 1 ? 'the second time' : 'both times'}): runs are recorded`, async () => {
+    // A run, so that History has a list.
+    await typeDigits('1');
+    await page.locator('#reset-btn').click();
+    await mark('old');
+    // The page clicks the link itself 800 ms after Back, as Playwright waits
+    // while a page is loading.
+    await page.evaluate(() => window.addEventListener('pageshow', () => {
+      setTimeout(() => document.getElementById('history-link').click(), 800);
+    }, { once: true }));
+    await page.evaluate(() => { location.href = 'index.html?2'; });
+    await at('/index.html?2');
+    await gameReady();
+    await page.locator('#theme-toggle').click();
+    slowFile = '/';
+    await back('/');
+    if (stops === 2) {
+      await page.waitForTimeout(400);
+      await stopLoading();
+    }
+    await at('/stats.html*');
+    await expect(page.locator('#runs-table')).toBeVisible();
+    await page.waitForTimeout(400);
+    await back('/');
+    await page.waitForTimeout(400);
+    await stopLoading();
+    expect(await marked()).toBe('old');
+    await typeDigits('141');
+    await page.locator('#reset-btn').click();
+    await typeDigits('14');
+    await page.evaluate(() => { PiRecorder.flush(); });
+    await expect.poll(list).toEqual([[1, true, 'restart'], [2, false, null], [3, true, 'restart']]);
+  });
+}
 
 test('digits typed while the page loads itself again for changed settings do not disturb the next run', async () => {
   await typeAfterReturn('14');
@@ -335,14 +381,9 @@ test('digits typed while the page loads itself again for changed settings do not
   await typeDigits('141');
   await page.evaluate(() => PiRecorder.flush());
   // The two digits are a run of their own when their last write, begun as the
-  // page went, was finished. The next game page closes it.
-  const list = async () => (await runs()).map(r => [r.typed, r.closed, r.end]).filter(r => r[0] !== 2);
-  expect(await list()).toEqual([[3, false, null]]);
-  await page.evaluate(() => { location.href = 'index.html?3'; });
-  await at('/index.html?3');
-  await gameReady();
-  await expect.poll(list).toEqual([[3, true, 'left']]);
-  expect((await runs()).filter(r => !r.closed)).toEqual([]);
+  // page went, was finished. The new page has closed it.
+  expect((await runs()).filter(r => r.typed !== 2).map(r => [r.typed, r.closed])).toEqual([[3, false]]);
+  expect((await runs()).filter(r => !r.closed).length).toBe(1);
 });
 
 test('the first run typed after a stopped reload for changed settings is recorded, and goes on after Back', async () => {
@@ -864,28 +905,32 @@ test.describe('signed in', () => {
     await expect(page.locator('#empty')).toHaveText('No runs recorded.');
   });
 
-  test('an account signed in to in another tab is not taken as deleted in a tab that said so', async () => {
-    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
-    await typeDigits('1415');
-    await page.locator('#reset-btn').click();
-    await page.evaluate(() => PiSync.idle());
-    // What a tab has after a 401 was wrongly taken to mean that the account
-    // was deleted, once another tab has signed in to the account again.
-    await page.evaluate(() => sessionStorage.setItem('pi-deleted-accounts', JSON.stringify([PiAccount.userId()])));
-    await openHistory();
-    api.beforeAnswer = () => 'drop';
-    await pressDelete();
-    await message().toHaveText("Couldn't delete the account: No connection to the server");
-    api.beforeAnswer = null;
-    await section().locator('button', { hasText: 'Sign out' }).click();
-    await message().toContainText('Signed out.');
-    expect(await page.evaluate(() => PiAccount.userId())).toBeNull();
-    expect(await page.evaluate(() => localStorage.getItem('pi-dev-session'))).toBeNull();
-  });
+  for (const signedOut of [false, true]) {
+    test(`an account signed in to ${signedOut ? 'and out of ' : ''}in another tab is not taken as deleted in a tab that said so`, async () => {
+      await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+      await typeDigits('1415');
+      await page.locator('#reset-btn').click();
+      await page.evaluate(() => PiSync.idle());
+      // What a tab has after a 401 was wrongly taken to mean that the account
+      // was deleted, once another tab has signed in to the account again.
+      await page.evaluate(() => sessionStorage.setItem('pi-deleted-accounts', JSON.stringify([PiAccount.userId()])));
+      await openHistory();
+      if (signedOut) await page.evaluate(() => localStorage.removeItem('pi-dev-session'));
+      api.beforeAnswer = () => 'drop';
+      await pressDelete();
+      await message().toHaveText("Couldn't delete the account: No connection to the server");
+      api.beforeAnswer = null;
+      await section().locator('button', { hasText: 'Sign out' }).click();
+      await message().toContainText('Signed out.');
+      expect(await page.evaluate(() => PiAccount.userId())).toBeNull();
+      expect(await page.evaluate(() => localStorage.getItem('pi-dev-session'))).toBeNull();
+    });
+  }
 
-  test('in the app, a page left during a sync stores nothing from the old answer after Back, when the account was deleted', async () => {
-    // As in the Android app, reading the session takes a moment, so the old
-    // answer can arrive on the page before it knows that the user signed out.
+
+  // Signs a@example.com in as in the Android app: the app keeps the session, and
+  // each call to it takes 100 ms. The next page loaded uses it.
+  async function signInAsInApp() {
     await page.addInitScript((apiBase) => {
       const KEY = 'test-app-session';
       window.PiApp = {
@@ -907,6 +952,43 @@ test.describe('signed in', () => {
       localStorage.removeItem('pi-dev-api');
       localStorage.setItem('test-app-session', JSON.stringify({ token: 'token-app', expiresAt: 1, user }));
     }, user);
+    return user;
+  }
+
+  test('in the app, History left during Delete account, whose answer is lost: the message says the account is deleted', async () => {
+    await typeDigits('1415');
+    await page.locator('#reset-btn').click();
+    await signInAsInApp();
+    await page.reload();
+    await gameReady();
+    await openHistory();
+    await mark('history');
+    let count = 0;
+    let lose;
+    const lost = new Promise((res) => { lose = () => res('drop'); });
+    api.beforeAnswer = (r) => {
+      if (r.method !== 'DELETE') return undefined;
+      count += 1;
+      return lost;
+    };
+    await pressDelete();
+    await expect.poll(() => count).toBe(1);
+    await back('/');
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('pi-deleted-accounts'))).not.toBeNull();
+    lose();
+    await page.waitForTimeout(300);
+    await forward('/stats.html*');
+    expect(await marked()).toBe('history');
+    await message().toHaveText('Account deleted.');
+    await page.waitForTimeout(500);
+    await message().toHaveText('Account deleted.');
+    await expect(section().locator('.account-line')).toHaveCount(0);
+  });
+
+  test('in the app, a page left during a sync stores nothing from the old answer after Back, when the account was deleted', async () => {
+    // As in the Android app, reading the session takes a moment, so the old
+    // answer can arrive on the page before it knows that the user signed out.
+    const user = await signInAsInApp();
     // Runs from another device, which the held answer has.
     for (let i = 0; i < 20; i++) {
       api.users.get(user.id).runs.set('other-' + i, JSON.stringify({

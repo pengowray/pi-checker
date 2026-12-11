@@ -64,11 +64,9 @@ window.PiRecorder = (() => {
   // sync.js knows who is signed in now.
   let accountRead = Promise.resolve();
   let accountIsRead = null; // resolves accountRead; null when it is resolved
-  let reloading = false;    // the page has begun to load itself again (reloadPage)
-  // The digits on the display belong to a run that this page may not write
-  // any more (see reloadPage). Nothing is recorded until the display is cleared
-  // (beforeClear), which also sets the game's clock back to 0.
-  let skipShown = false;
+  // The page has begun to load itself again (reloadPage). It stays true when
+  // the user stops the loading: the page is still out of date then.
+  let reloading = false;
   let settingsLeft = null;  // the settings when the page was last left, as JSON
   // What the timeline has said so far, per entry index.
   let chars = [], codes = [], poss = [], misses = [];
@@ -297,6 +295,7 @@ window.PiRecorder = (() => {
     lastWall = Date.now();
     slept = 0;
     releaseLock = holdLock(run.id);
+    if (reloading) setReloaded([...(reloadedRuns() || []), run.id]);
     unsaved = 0;
     added = false;
     stored = false;
@@ -474,7 +473,6 @@ window.PiRecorder = (() => {
   }
 
   function observe() {
-    if (skipShown) return;
     // A run starts with its first entry (typed, pasted or skipped). A
     // skip-ahead before it only moves the starting point (state.seqOffset),
     // which the run takes as its seqOffset when it begins.
@@ -578,7 +576,6 @@ window.PiRecorder = (() => {
 
   // Closes the run in progress: the session is being cleared.
   function beforeClear() {
-    skipShown = false;
     if (!run) return;
     observe();
     const finished = run;
@@ -617,13 +614,15 @@ window.PiRecorder = (() => {
   }
 
   // Runs a previous page left open (the app was closed mid-run) are closed
-  // as "left". Runs open in another tab's game page are left alone.
-  function closeLeftRuns() {
-    if (!window.RunStore) return Promise.resolve(0);
+  // as "left": all of them, or only those in ids when it is given. Runs open in
+  // another tab's game page are left alone.
+  function closeLeftRuns(ids) {
+    if (!window.RunStore || (ids && !ids.length)) return Promise.resolve(0);
     return openRunIds().then((open) => {
       const current = run && run.id;
       return RunStore.update(r => {
         if (r.closed || r.id === current || open.has(r.id)) return;
+        if (ids && !ids.includes(r.id)) return;
         r.closed = true;
         if (!r.end) r.end = 'left';
         if (!r.endedAt) r.endedAt = r.savedAt || r.startedAt;
@@ -649,8 +648,6 @@ window.PiRecorder = (() => {
   });
   window.addEventListener('pageshow', (ev) => {
     if (!ev.persisted) return;
-    // It was loading itself again when the user went to another page.
-    if (reloading && !run) { reloadPage(); return; }
     if (run && !releaseLock) releaseLock = holdLock(run.id);
     const visit = timesLeft;
     (window.PiAccount ? PiAccount.resumed() : Promise.resolve()).then(() => {
@@ -665,8 +662,8 @@ window.PiRecorder = (() => {
   // with an empty display, when it is out of date: the run in progress was
   // deleted with its account, or closed as left by a newer game page (writing
   // it again would change a run that sync may already have sent); or no run is
-  // in progress and the settings were changed on a newer game page. Otherwise
-  // the run goes on.
+  // in progress, and the settings were changed on a newer game page or the page
+  // was loading itself again when the user left it. Otherwise the run goes on.
   // Chromium sends visibilitychange before pageshow, so a run whose time was
   // up has already ended here by then.
   async function checkRestored() {
@@ -680,31 +677,39 @@ window.PiRecorder = (() => {
     }
     const visit = timesLeft;
     await accountRead;
-    if (visit !== timesLeft || run || !settingsLeft) return;
-    if (settingsLeft !== JSON.stringify(settingsSnapshot())) reloadPage();
+    if (visit !== timesLeft || run) return;
+    if (reloading || (settingsLeft && settingsLeft !== JSON.stringify(settingsSnapshot()))) reloadPage();
   }
 
-  // Loads this page again, without closing the runs left open: a newer game
-  // page in this tab, which Forward returns to, can have one in progress. The
-  // next game page that opens closes them. The user can go on typing until the
-  // new page arrives, and afterwards too when they stop the loading (the
-  // browser's Stop button).
-  const RELOADED_KEY = 'pi-game-reloaded';
+  // Loads this page again. The user can go on typing until the new page
+  // arrives, and afterwards too when they stop the loading (the browser's Stop
+  // button). So the display and the game's clock are cleared first, as Restart
+  // does: what is typed then is a run of its own.
+  // The new page doesn't close the runs left open, as any other game page
+  // does: a newer game page in this tab, which Forward returns to, can have one
+  // in progress. It closes only the runs begun after this (see begin).
   function reloadPage() {
     reloading = true;
-    skipShown = state.entries.length > 0;
     run = null;
     dropLock();
-    try { sessionStorage.setItem(RELOADED_KEY, '1'); } catch (e) { /* storage unavailable */ }
+    reset();
+    setReloaded([]);
     location.reload();
   }
-  function wasReloaded() {
+  // The ids of the runs begun on a page in this tab after it began to load
+  // itself again, for the next page; null when there was no such page.
+  const RELOADED_KEY = 'pi-game-reloaded';
+  function setReloaded(ids) {
+    try { sessionStorage.setItem(RELOADED_KEY, JSON.stringify(ids)); } catch (e) { /* storage unavailable */ }
+  }
+  function reloadedRuns() {
     try {
-      const was = sessionStorage.getItem(RELOADED_KEY) !== null;
-      sessionStorage.removeItem(RELOADED_KEY);
-      return was;
+      const value = sessionStorage.getItem(RELOADED_KEY);
+      if (value === null) return null;
+      const ids = JSON.parse(value);
+      return Array.isArray(ids) ? ids : [];
     } catch (e) {
-      return false;
+      return null;
     }
   }
 
@@ -728,7 +733,8 @@ window.PiRecorder = (() => {
     }
   }
 
-  const ready = wasReloaded() ? Promise.resolve(0) : closeLeftRuns();
+  const ready = closeLeftRuns(reloadedRuns());
+  try { sessionStorage.removeItem(RELOADED_KEY); } catch (e) { /* storage unavailable */ }
 
   return {
     observe,
