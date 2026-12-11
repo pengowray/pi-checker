@@ -474,6 +474,26 @@ window.PiAccount = (() => {
     }
   }
 
+  // A page kept for Back (in the back/forward cache) is shown again as it
+  // was. Meanwhile another page may have signed in or out, or left a Delete
+  // account unfinished.
+  async function resume() {
+    const before = session;
+    const stored = await storedSession();
+    if (session !== before) return; // a sign-in or sign-out on this page
+    if ((stored && stored.token) !== (session && session.token)) {
+      session = stored;
+      listeners.forEach(fn => fn(session));
+    }
+    await resumeDeletion();
+    if (session) PiSync.syncNow();
+  }
+  // Resolves when the last such return has been dealt with.
+  let resumed = Promise.resolve();
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted && canSignIn()) resumed = resume().catch(() => {});
+  });
+
   function userId() { return session && session.user ? session.user.id : null; }
   function user() { return session ? session.user : null; }
 
@@ -487,6 +507,8 @@ window.PiAccount = (() => {
     timeoutSeconds: TIMEOUT_MS / 1000,
     // The current session object; a new object for each sign-in.
     session: () => session,
+    // For a page's own pageshow listener, added after this file's (see resume).
+    resumed: () => resumed,
     onChange(fn) { listeners.add(fn); },
   };
 })();

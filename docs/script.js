@@ -93,7 +93,9 @@ const state = {
   hardcoreFailed: false,
   hardcoreFrozenAt: 0,
   practicePaused: false,
-  practicePauseDisplayedAt: 0,
+  // The practice clock, in seconds, while it is stopped (practice is paused,
+  // or the page is hidden); null while it runs.
+  practiceStoppedAt: null,
   // Finite-sequence completion (e.g. the emergency number): once the final
   // digit is entered correctly the run is over — clock frozen at
   // completeFrozenAt, input locked (see isInputLocked / maybeCompleteFinite).
@@ -992,7 +994,7 @@ function clearSession() {
   state.hardcoreFailed = false;
   state.hardcoreFrozenAt = 0;
   state.practicePaused = false;
-  state.practicePauseDisplayedAt = 0;
+  state.practiceStoppedAt = null;
   state.sequenceComplete = false;
   state.completeFrozenAt = 0;
   state.doomScore = { correct: 0, wrong: 0, fixed: 0, skipped: 0, missed: 0 };
@@ -1398,14 +1400,28 @@ function endBullet(reason = 'timeout') {
 function practicePause() {
   if (state.mode !== 'practice') return;
   if (state.startTime === null || state.practicePaused) return;
+  stopPracticeClock();
   state.practicePaused = true;
-  state.practicePauseDisplayedAt = (performance.now() - state.startTime) / 1000;
   render();
 }
 
 function practiceResume() {
   if (!state.practicePaused) return;
   state.practicePaused = false;
+  startPracticeClock();
+}
+
+// The practice clock stands still while practice is paused and while the page
+// is hidden (another app or tab in front, or the screen off), and goes on from
+// the same time afterwards. The clocks of the other modes run on.
+function stopPracticeClock() {
+  if (state.mode !== 'practice' || state.startTime === null || state.practiceStoppedAt !== null) return;
+  state.practiceStoppedAt = runElapsedSeconds();
+}
+function startPracticeClock() {
+  if (state.practiceStoppedAt === null) return;
+  state.startTime = performance.now() - state.practiceStoppedAt * 1000;
+  state.practiceStoppedAt = null;
 }
 
 function continueInPractice() {
@@ -1496,9 +1512,10 @@ function maybeCompleteFinite() {
 
 function completeFiniteSequence() {
   if (state.sequenceComplete) return;
+  // Read before the run counts as complete. A delayed check can complete it
+  // while the practice clock is stopped.
+  state.completeFrozenAt = runElapsedSeconds();
   state.sequenceComplete = true;
-  state.completeFrozenAt = state.startTime === null ? 0
-    : (performance.now() - state.startTime) / 1000;
   if (state.autoCheckTimer) {
     clearTimeout(state.autoCheckTimer);
     state.autoCheckTimer = null;
@@ -2930,7 +2947,7 @@ function getModeRemaining(elapsed) {
 // suspended the page, so on return the run clock would carry on from where it
 // stopped. Outside practice the clock should count that time too: compare the
 // wall clock with performance.now() at each tick and move startTime back by
-// the difference. Practice keeps the old behaviour (time away isn't counted).
+// the difference. The practice clock leaves out time away (stopPracticeClock).
 let lastClockSample = { perf: performance.now(), wall: Date.now() }; // at the previous tick
 function catchUpSuspendedTime() {
   const perf = performance.now();
@@ -2943,19 +2960,26 @@ function catchUpSuspendedTime() {
   }
   lastClockSample = { perf, wall };
 }
+// record.js reads the clock in its own listener for this event, which runs
+// after this one.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') tickTime();
+  if (document.visibilityState === 'hidden') {
+    stopPracticeClock();
+    return;
+  }
+  if (!state.practicePaused) startPracticeClock();
+  tickTime();
 });
 
 // The run's clock in seconds, as the game shows it: frozen once the run has
-// ended or practice is paused, and 0 before the first digit.
+// ended or while the practice clock is stopped, and 0 before the first digit.
 function runElapsedSeconds() {
   if (state.startTime === null) return 0;
   if (state.sequenceComplete) return state.completeFrozenAt;
   if (state.sprintEnded && state.mode === 'sprint') return state.sprintFrozenAt;
   if (state.hardcoreFailed && state.mode === 'hardcore') return state.hardcoreFrozenAt;
   if (state.bulletGameOver && state.mode === 'bullet') return state.bulletFrozenAt;
-  if (state.practicePaused && state.mode === 'practice') return state.practicePauseDisplayedAt;
+  if (state.practiceStoppedAt !== null && state.mode === 'practice') return state.practiceStoppedAt;
   return (performance.now() - state.startTime) / 1000;
 }
 

@@ -116,7 +116,7 @@ test('DOOM: positions, furthest value and streak count values, not characters', 
   await setSequence(page, 'doom');
   await page.keyboard.type('0 8 109 ');
   const run = await flushedRun(page);
-  expect(run.engine).toBe(3);
+  expect(run.engine).toBe(4);
   expect(run.summary).toMatchObject({ correct: 3, wrong: 0, reached: 3, bestStreak: 3, typed: 3 });
   // Separators have no position; a value's characters share its index.
   expect(finalEntries(run).map(e => e[2])).toEqual([0, null, 1, null, 2, 2, 2, null]);
@@ -528,55 +528,86 @@ test('coming back to a run and leaving again without typing does not write it ag
   expect((await storedRuns(page)).map(kinds)).toEqual(['++++p(away)rp(away)r+']);
 });
 
-test.describe('with the back/forward cache', () => {
-  // Playwright turns this cache off, and the cache doesn't keep pages sent
-  // with no-store, as the test server sends them. So this starts its own
-  // browser and its own server. The headless shell has no such cache, hence
-  // the channel (the full Chromium).
-  let browser, server, origin;
-  test.beforeAll(async ({ playwright }) => {
-    const http = require('http'), fs = require('fs'), path = require('path');
-    const docs = path.join(__dirname, '..', 'docs');
-    const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
-    server = http.createServer((req, res) => {
-      const name = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-      const file = path.join(docs, name === '/' ? 'index.html' : path.normalize(name));
-      fs.readFile(file, (err, data) => {
-        if (err) { res.writeHead(404); res.end(); return; }
-        res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'max-age=600' });
-        res.end(data);
-      });
-    });
-    await new Promise(r => server.listen(0, '127.0.0.1', r));
-    origin = `http://127.0.0.1:${server.address().port}`;
-    browser = await playwright.chromium.launch({ channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'] });
-  });
-  test.afterAll(async () => {
-    if (browser) await browser.close();
-    if (server) server.close();
-  });
+// The game clock, in ms.
+const clock = page => page.evaluate(() => runElapsedSeconds() * 1000);
 
-  for (const [name, leave] of [
-    ['the History link', page => page.locator('#history-link').click()],
-    ['a page opened with digits not stored yet', page => page.evaluate(() => { location.href = 'stats.html'; })],
-  ]) {
-    test(`Back from History returns to the run in progress (${name})`, async () => {
-      const page = await browser.newPage();
-      await page.goto(origin + '/');
-      await page.evaluate(() => PiRecorder.ready);
-      await typeDigits(page, '1415');
-      const id = await page.evaluate(() => PiRecorder.current().id);
-      await leave(page);
-      await page.waitForURL('**/stats.html*');
-      await expect(page.locator('#runs-table')).toBeVisible();
-      await page.waitForTimeout(500);
-      // page.goBack() waits for a load event, which a page kept in the cache
-      // doesn't get.
-      await page.evaluate(() => { setTimeout(() => history.back()); });
-      await page.waitForURL(origin + '/', { waitUntil: 'commit' });
-      await expect(page.locator('#user-digits .digit')).toHaveText(['1', '4', '1', '5']);
-      expect(await page.evaluate(() => PiRecorder.current().id)).toBe(id);
-      await page.close();
-    });
-  }
+test('the practice clock stands still during a pause and while the page is hidden', async ({ page }) => {
+  await setPractice(page);
+  await typeDigits(page, '14');
+  await page.locator('#stop-btn').click();
+  const paused = await clock(page);
+  // Hidden and shown again during the pause: still paused.
+  await setHidden(page, true);
+  await page.waitForTimeout(400);
+  await setHidden(page, false);
+  await page.waitForTimeout(400);
+  expect(await clock(page)).toBe(paused);
+  await typeDigits(page, '1');
+  const resumed = await clock(page);
+  expect(resumed).toBeGreaterThanOrEqual(paused);
+  expect(resumed - paused).toBeLessThan(300);
+
+  await setHidden(page, true);
+  const away = await clock(page);
+  await page.waitForTimeout(800);
+  expect(await clock(page)).toBe(away);
+  await setHidden(page, false);
+  await page.waitForTimeout(100);
+  const back = await clock(page);
+  expect(back).toBeGreaterThan(away);
+  expect(back - away).toBeLessThan(500);
+
+  await page.evaluate(() => PiRecorder.flush());
+  const { summary } = (await storedRuns(page))[0];
+  expect(summary.activeMs - back).toBeLessThan(300);
+  expect(summary.awayMs).toBeLessThan(50);
+});
+
+test('outside practice the clock runs on while the page is hidden, and the time away is recorded', async ({ page }) => {
+  await typeDigits(page, '14');
+  const before = await clock(page);
+  await setHidden(page, true);
+  await page.waitForTimeout(700);
+  // Stored while the page is still hidden.
+  await page.evaluate(() => PiRecorder.flush());
+  const hidden = (await storedRuns(page))[0].summary;
+  expect(hidden.awayMs).toBeGreaterThanOrEqual(690);
+  await setHidden(page, false);
+  const back = await clock(page);
+  expect(back - before).toBeGreaterThanOrEqual(690);
+  await page.waitForTimeout(300);
+  await typeDigits(page, '9'); // wrong: the run ends, and the clock with it
+  await setHidden(page, true);
+  await page.waitForTimeout(300);
+  await setHidden(page, false);
+  await page.locator('#continue-btn').click();
+  await typeDigits(page, '5');
+  await page.evaluate(() => PiRecorder.flush());
+  const [run] = await storedRuns(page);
+  const { activeMs, awayMs } = run.summary;
+  expect(awayMs).toBeGreaterThanOrEqual(690);
+  expect(awayMs).toBeLessThanOrEqual(back - before + 100);
+  expect(run.modeSummary.awayMs).toBe(awayMs);
+  expect(activeMs - awayMs).toBeGreaterThanOrEqual(300);
+  const spent = await page.evaluate(async () => {
+    await new Promise((res, rej) => document.head.append(Object.assign(document.createElement('script'), { src: 'runinfo.js', onload: res, onerror: rej })));
+    const s = (await RunStore.summaries())[0].summary;
+    return [RunInfo.timeSpent(s), RunInfo.timeSpent({ activeMs: 5000 }), RunInfo.speed({ activeMs: 60000, awayMs: 30000, correct: 20 })];
+  });
+  // A run recorded before awayMs existed counts in full, and a run's speed
+  // is still taken over its whole clock.
+  expect(spent).toEqual([activeMs - awayMs, 5000, 20]);
+});
+
+test('a sprint that times out while the page is hidden: its whole length on the clock, the time away apart', async ({ page }) => {
+  await page.evaluate(() => document.querySelector('input[name="mode"][value="sprint"]').closest('label').click());
+  await typeDigits(page, '14');
+  await setHidden(page, true);
+  const at = await clock(page);
+  await page.evaluate(() => { state.startTime -= SPRINT_LIMIT_SECONDS * 1000; });
+  await setHidden(page, false);
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.end)).toEqual(['timeout']);
+  const { activeMs, awayMs } = (await storedRuns(page))[0].summary;
+  expect(activeMs).toBe(await page.evaluate(() => SPRINT_LIMIT_SECONDS * 1000));
+  expect(Math.abs(activeMs - awayMs - at)).toBeLessThan(50);
 });

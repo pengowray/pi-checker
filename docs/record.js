@@ -18,7 +18,9 @@ window.PiRecorder = (() => {
   //      characters; separators have no position; missed values are recorded.
   //   3: DOOM in hardcore (Nightmare) scores the value that ends the run as
   //      wrong, at its position (engine 2 left it unscored, with wrong 0).
-  const ENGINE = 3;
+  //   4: practice's activeMs leaves out pauses and time with the page hidden;
+  //      awayMs is recorded.
+  const ENGINE = 4;
   // The run in progress is written to the store when nothing has changed for
   // SAVE_AFTER_MS, and after every SAVE_EVERY timeline events while digits
   // keep coming, so little is lost if the app is closed without warning. Each
@@ -43,6 +45,9 @@ window.PiRecorder = (() => {
   let saveTimer = null;
   let added = false;  // whether any entry was ever added (runs without are not kept)
   let stored = false; // whether this run has been written to the store
+  // The last write of this run: a promise of whether it succeeded.
+  let lastWrite = Promise.resolve(false);
+  let settingsLeft = null; // the settings when the page was last left, as JSON
   // What the timeline has said so far, per entry index.
   let chars = [], codes = [], poss = [], misses = [];
   let lastOffset = 0, lastMode = null, lastBudget = null, lastEnd = null;
@@ -51,6 +56,9 @@ window.PiRecorder = (() => {
   let pausedAt = null;
   // Whether the timeline's last "p" has no "r" after it (see noteIdle).
   let idle = false;
+  // ms of the game clock that ran while `idle` was true, up to the last time
+  // it ended, and the clock when it last began.
+  let awayMs = 0, awayFrom = 0;
 
   function uuid() {
     if (crypto.randomUUID) return crypto.randomUUID();
@@ -186,6 +194,17 @@ window.PiRecorder = (() => {
     return { typed, reached, bestStreak: best };
   }
 
+  // The game clock, in ms.
+  function clockMs() {
+    return runElapsedSeconds() * 1000;
+  }
+
+  // awayMs up to now. The practice clock stands still while practice is
+  // paused or the page is hidden, so practice adds almost nothing to it.
+  function awayMsNow() {
+    return awayMs + (idle ? clockMs() - awayFrom : 0);
+  }
+
   // The summary of run r, read from the game's state (still r's: a clear
   // calls beforeClear before it changes anything).
   function summarize(r) {
@@ -194,7 +213,7 @@ window.PiRecorder = (() => {
     const { typed, reached, bestStreak } = bytes ? valueCounts() : digitCounts();
     return {
       typed, correct: s.correct, wrong: s.wrong, fixed: s.fixed, missed: s.missed, skipped: s.skipped,
-      reached, bestStreak, activeMs: Math.round(runElapsedSeconds() * 1000),
+      reached, bestStreak, activeMs: Math.round(clockMs()), awayMs: Math.round(awayMsNow()),
     };
   }
 
@@ -256,6 +275,7 @@ window.PiRecorder = (() => {
     unsaved = 0;
     added = false;
     stored = false;
+    lastWrite = Promise.resolve(false);
     chars = []; codes = []; poss = []; misses = [];
     lastOffset = state.seqOffset;
     lastMode = state.mode;
@@ -265,6 +285,7 @@ window.PiRecorder = (() => {
     lastEnd = null;
     pausedAt = null;
     idle = false;
+    awayMs = 0;
   }
 
   // ms since the run's first event, including time the device slept.
@@ -303,7 +324,8 @@ window.PiRecorder = (() => {
   function save() {
     if (!run || !added || !window.RunStore) return Promise.resolve(true);
     const copy = snapshot(run);
-    return write(copy).then((ok) => {
+    lastWrite = write(copy);
+    return lastWrite.then((ok) => {
       // Write it again at the next save, or when the page is hidden.
       if (!ok && run && run.id === copy.id) unsaved = Math.max(unsaved, 1);
       return ok;
@@ -322,12 +344,14 @@ window.PiRecorder = (() => {
   // (another app or tab is in front, or the screen is off). A "p" event, with
   // 'pause' or 'away', marks where such a time starts, and an "r" event where
   // the run can go on. History leaves the digit typed after a "p" out of Time
-  // taken by digit. A run that has ended gets neither.
+  // taken by digit. A run that has ended gets neither. The clocks of the modes
+  // other than practice run on meanwhile: awayMs is how much, and History
+  // leaves it out of Time spent.
   // They are written with the next change to the run, and cause no write
   // themselves (they are not counted in `unsaved`), for two reasons:
-  //   - the game clock runs on while the page is hidden, so writing the run
-  //     when the user comes back and leaves again without typing would add
-  //     the time away to its activeMs;
+  //   - outside practice the game clock runs on while the page is hidden, so
+  //     writing the run when the user comes back and leaves again without
+  //     typing would add the time away to its activeMs, and lower its speed;
   //   - a write started while the page is being left for History can make
   //     Chromium drop the page from its back/forward cache, so Back would
   //     load a new game page instead of returning to the run.
@@ -335,6 +359,8 @@ window.PiRecorder = (() => {
     const paused = state.mode === 'practice' && state.practicePaused;
     const now = !lastEnd && (paused || document.visibilityState === 'hidden');
     if (now === idle) return;
+    if (now) awayFrom = clockMs();
+    else awayMs = awayMsNow();
     idle = now;
     if (lastEnd) return;
     push(now ? ['p', paused ? 'pause' : 'away'] : ['r']);
@@ -518,10 +544,37 @@ window.PiRecorder = (() => {
     // A page kept for Back (the back/forward cache) holds no lock; it takes
     // the lock again if it is shown again.
     dropLock();
+    settingsLeft = JSON.stringify(settingsSnapshot());
   });
   window.addEventListener('pageshow', (ev) => {
-    if (ev.persisted && run && !releaseLock) releaseLock = holdLock(run.id);
+    if (!ev.persisted) return;
+    if (run && !releaseLock) releaseLock = holdLock(run.id);
+    checkRestored();
   });
+
+  // This page was kept for Back and is shown again as it was. Loads it again,
+  // with an empty display, when it is out of date: the run in progress was
+  // deleted with its account, or closed as left by a newer game page (writing
+  // it again would change a run that sync may already have sent); or no run is
+  // in progress and the settings were changed on a newer game page.
+  async function checkRestored() {
+    const was = run;
+    if (window.PiAccount) await PiAccount.resumed();
+    if (!was) {
+      if (!run && settingsLeft && settingsLeft !== JSON.stringify(settingsSnapshot())) location.reload();
+      return;
+    }
+    if (!(await lastWrite)) return;
+    let now;
+    try {
+      now = await RunStore.summary(was.id);
+    } catch (e) {
+      return; // the store can't be read
+    }
+    if (run !== was || (now && !now.closed)) return;
+    run = null;
+    location.reload();
+  }
 
   const ready = closeLeftRuns();
 

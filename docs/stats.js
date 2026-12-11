@@ -371,7 +371,7 @@
     const far = best(runs, r => summaryOf(r).reached);
     const streak = best(runs, r => summaryOf(r).bestStreak);
     const fast = best(runs, r => RunInfo.speed(summaryOf(r)));
-    const totalMs = runs.reduce((a, r) => a + (summaryOf(r).activeMs || 0), 0);
+    const totalMs = runs.reduce((a, r) => a + RunInfo.timeSpent(summaryOf(r)), 0);
     const none = `No correct ${unit(2)} yet`;
     els.tiles.replaceChildren(
       tile(`Furthest ${unit()}`, far && RunInfo.num(far.v), far ? '' : none, far && far.r),
@@ -505,7 +505,7 @@
     for (const r of allRuns) {
       if (mode !== 'all' && r.mode !== mode) continue;
       const k = RunInfo.dayKey(r);
-      minutes.set(k, (minutes.get(k) || 0) + (summaryOf(r).activeMs || 0) / 60000);
+      minutes.set(k, (minutes.get(k) || 0) + RunInfo.timeSpent(summaryOf(r)) / 60000);
     }
     // Runs are filed under the date where they were played (dayKey); the
     // range ends on today's date here.
@@ -1136,6 +1136,14 @@
   // Back to the game on the sequence being looked at.
   document.getElementById('back-link').addEventListener('click', (e) => {
     if (seqId) e.currentTarget.href = 'index.html#' + encodeURIComponent(seqId);
+  });
+
+  // A page kept for Back (in the back/forward cache) is shown again as it
+  // was: read the runs again, as a newer game page may have added some.
+  window.addEventListener('pageshow', (ev) => {
+    if (!ev.persisted) return;
+    loadedFor = null;
+    (window.PiAccount ? PiAccount.resumed() : Promise.resolve()).then(reload);
   });
 
   window.PiStats = { reload };

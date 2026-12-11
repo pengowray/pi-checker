@@ -110,8 +110,16 @@ window.RunInfo = (() => {
     return s.correct / (s.activeMs / 60000);
   }
 
+  // The time the user spent on a run, in ms: its clock (activeMs) without the
+  // time it ran while the page was hidden (awayMs, which runs recorded before
+  // engine 4 don't have).
+  function timeSpent(summary) {
+    const s = summary || {};
+    return Math.max(0, (s.activeMs || 0) - (s.awayMs || 0));
+  }
+
   return {
     MODES, MODE_LABEL, END_LABEL, endText, seqName, isBytes, unit, modeName, modesOf, modesText,
-    clock, duration, num, localDate, dayKey, dateText, timeText, speed,
+    clock, duration, num, localDate, dayKey, dateText, timeText, speed, timeSpent,
   };
 })();
