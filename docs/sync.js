@@ -23,12 +23,12 @@ window.PiAccount = (() => {
   // device, so the Play Games sign-in at load doesn't sign them straight
   // back in. Removed by the next sign-in. A session the server ended (401)
   // leaves it unset. The value is 'play' after Sign out of an account with
-  // no email, which only Sign in with Google Play Games reaches (the
-  // Account section then fills that button; see playSignInPrimary),
-  // and '1' after any other Sign out or Delete account. It is in
-  // localStorage, which Android's backup and device transfer copy (the
+  // no email, which only Sign in with Google Play Games reaches, and '1'
+  // after any other Sign out or Delete account. The value decides which
+  // sign-in button the Account section fills (see playSignInPrimary). It is
+  // in localStorage, which Android's backup and device transfer copy (the
   // session is not), so a new phone can start with it set; the user then
-  // presses Sign in with Google Play Games once.
+  // presses a sign-in button once.
   const SIGNED_OUT_KEY = 'pi-signed-out';
   // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
   // sign-in; the server moves it later on each use, so the session is kept
@@ -83,11 +83,19 @@ window.PiAccount = (() => {
   }
 
   // Whether the Account section fills Sign in with Google Play Games, as its
-  // primary button, instead of Sign in with Google: the last Sign out on
-  // this device was of an account with no email (see SIGNED_OUT_KEY), and
-  // this page can sign in with Play Games.
+  // primary button, instead of Sign in with Google. True on a page that can
+  // sign in with Play Games, unless SIGNED_OUT_KEY is '1' (the last Sign out
+  // on this device was of an account with an email, or an account was
+  // deleted here).
+  // Play Games signs in to both kinds of account: for a player who shares
+  // their Google account, the same account as Sign in with Google, and for
+  // a player who doesn't, their account with no email. Sign in with Google
+  // would give that second player a separate account, with no message. An
+  // account with an email always has a Google id on the server, so after its
+  // Sign out, a player who presses Sign in with Google and picks the same
+  // Google account is signed in to it again.
   function playSignInPrimary() {
-    return canSignInPlay() && signedOutValue() === 'play';
+    return canSignInPlay() && signedOutValue() !== '1';
   }
 
   async function loadSession() {

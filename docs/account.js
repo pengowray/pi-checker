@@ -124,9 +124,16 @@
   // sign-in without the player's Google account, so only Sign in with
   // Google Play Games signs in to it again; Sign in with Google finds a
   // different account (see the server's README, "Sign-in with Play Games").
-  // That button is then the filled one (PiAccount.playSignInPrimary).
+  // That button is then the filled one (PiAccount.playSignInPrimary). One
+  // exception: if the player shares their Google account at that sign-in,
+  // and that Google account already has its own Pi Checker account, the
+  // server signs in to that Pi Checker account instead.
   function signedOutText(user) {
-    if (user.email) return 'Signed out. Sign in again to see the runs in your account.';
+    if (user.email) {
+      return offersPlay()
+        ? 'Signed out. Sign in with Google to see the runs in your account.'
+        : 'Signed out. Sign in again to see the runs in your account.';
+    }
     if (offersPlay()) return 'Signed out. Sign in with Google Play Games to see the runs in your account.';
     return 'Signed out.';
   }
@@ -208,17 +215,22 @@
     const user = PiAccount.user();
     const parts = [el('h2', { textContent: 'Account' })];
     if (!user) {
-      parts.push(el('p', { className: 'section-note', textContent: 'Sign in to back up your runs and see them on your other devices.' }));
+      // The two buttons can lead to two accounts (see signedOutText), so with
+      // both, the line says to use the same one on each device.
+      parts.push(el('p', {
+        className: 'section-note',
+        textContent: offersPlay()
+          ? 'Sign in to back up your runs. To see them on another device, sign in the same way there.'
+          : 'Sign in to back up your runs and see them on your other devices.',
+      }));
       const row = el('div', { className: 'account-actions' });
-      // The buttons keep one order: Sign in with Google, then Sign in with
-      // Google Play Games. Sign in with Google is usually the filled one
-      // (the primary action): it gives the same account as on the web, and
-      // so does Play Games for a player who shares their Google account. The
-      // Play Games button is for a player who didn't (an account with no
-      // email), and only in an app built with Play Games. After such an
-      // account signs out on this device, the Play Games button is the
-      // filled one, since Sign in with Google would sign in to a different
-      // account. Only the fill moves, so a button stays where it was.
+      // The buttons keep one order: Sign in with Google, then, in an app
+      // built with Play Games, Sign in with Google Play Games. Only the fill
+      // (the primary action) differs between states, so a button stays where
+      // it was. With both buttons, Sign in with Google Play Games is the
+      // filled one, except after Sign out of an account with an email, or
+      // Delete account, on this device; PiAccount.playSignInPrimary has the
+      // reasons. With one button, that button is filled.
       const play = offersPlay();
       const playPrimary = play && PiAccount.playSignInPrimary();
       const google = el('button', { type: 'button', className: playPrimary ? 'btn' : 'btn primary', textContent: 'Sign in with Google', disabled: busy });
