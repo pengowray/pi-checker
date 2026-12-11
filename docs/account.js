@@ -293,6 +293,11 @@
     if (!busy) message = null;
     render();
   });
+  // A sync, or the next page, can finish a Delete account that got no answer.
+  PiAccount.onDeleted(() => {
+    if (!busy) message = { text: 'Account deleted.' };
+    render();
+  });
   // PiSync calls this when a sync starts, when it ends, and when it has given
   // the account the runs of another account merged into it (takeMergedRuns in
   // sync.js). History reads the runs again each time (PiStats.reload does

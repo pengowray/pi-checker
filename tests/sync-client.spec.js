@@ -1050,12 +1050,54 @@ test('Delete account, confirmed while a run is in progress in the game: the run 
   for (const d of '1415') await page.keyboard.press(d);
   await page.evaluate(() => PiRecorder.flush());
   expect((await leftover(page)).runs.length).toBe(4);
+  // The run in progress is stored again at once, so it stays if the app is
+  // closed now.
   g.release();
-  await expect.poll(async () => (await leftover(page)).runs).toEqual(['c-1']);
+  const others = () => page.evaluate(async () => (await RunStore.summaries()).filter(r => r.id !== 'c-1')
+    .map(r => [r.summary.typed, r.owner, r.closed]));
+  await expect.poll(others).toEqual([[4, null, false]]);
   await page.keyboard.press('9');
   await page.locator('#reset-btn').click();
-  await expect.poll(() => page.evaluate(async () => (await RunStore.summaries()).filter(r => r.id !== 'c-1')
-    .map(r => [r.summary.typed, r.owner, r.closed]))).toEqual([[5, null, true]]);
+  await expect.poll(others).toEqual([[5, null, true]]);
+});
+
+test('Delete account: the answer is lost, then Sync now: the message says that the account is deleted', async ({ page, baseURL }) => {
+  const s = stubServer();
+  loseDeleteAnswer(s);
+  await openToDelete(page, baseURL, s);
+  let offline = false;
+  s.hooks.unshift((r) => { if (r.method === 'DELETE') offline = true; else if (offline) return { drop: true }; });
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+  s.hooks.shift();
+  await page.locator('#account-section button', { hasText: 'Sync now' }).click();
+  await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  expect(await leftover(page)).toEqual(DELETED);
+});
+
+// A 401 for another reason is taken to mean that the account was deleted (see
+// DESIGN.md), so the same account can sign in again.
+test('after a wrong "Account deleted." and a new sign-in, Sign out and Delete account work as usual', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await openToDelete(page, baseURL, s);
+  const message = expect(page.locator('#account-section .account-message'));
+  let offline = false;
+  s.hooks.unshift((r) => { if (r.method === 'DELETE') offline = true; return offline ? { drop: true } : undefined; });
+  await pressDelete(page);
+  await message.toHaveText("Couldn't delete the account: No connection to the server");
+  offline = false;
+  s.tokens.clear();
+  await page.locator('#account-section button', { hasText: 'Sign out' }).click();
+  await message.toHaveText('Account deleted.');
+  await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+  await settled(page);
+  await page.locator('#account-section button', { hasText: 'Sign out' }).click();
+  await message.toContainText('Signed out.');
+  expect(await page.evaluate(() => PiAccount.userId())).toBeNull();
+  await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+  await settled(page);
+  await pressDelete(page);
+  await message.toHaveText("Couldn't delete the account: No connection to the server");
 });
 
 test('Delete account with no connection, then Sign out: the runs stay', async ({ page, baseURL }) => {

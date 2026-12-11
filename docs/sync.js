@@ -40,6 +40,10 @@ window.PiAccount = (() => {
   // api). It is stored because the server's answer can be lost, and the page
   // can be closed, before the runs are deleted (see deleteAccount).
   const DELETION_KEY = 'pi-deletion';
+  // The ids of the accounts deleted in this tab since it opened, as a JSON
+  // list, in sessionStorage. A page kept for Back reads it when it is shown
+  // again (see resume and deletionFinished).
+  const DELETED_KEY = 'pi-deleted-accounts';
   // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
   // sign-in; the server moves it later on each use, so the session is kept
   // until the server answers 401.
@@ -132,6 +136,14 @@ window.PiAccount = (() => {
       if (value) localStorage.setItem(DELETION_KEY, JSON.stringify(value));
       else localStorage.removeItem(DELETION_KEY);
     } catch (e) { /* storage unavailable: an unfinished deletion isn't resumed */ }
+  }
+
+  function deletedIds() {
+    try { return JSON.parse(sessionStorage.getItem(DELETED_KEY) || '[]'); } catch (e) { return []; }
+  }
+
+  function setDeletedIds(ids) {
+    try { sessionStorage.setItem(DELETED_KEY, JSON.stringify(ids)); } catch (e) { /* storage unavailable */ }
   }
 
   // The server answered 401 to the session with this token: it has expired,
@@ -243,7 +255,9 @@ window.PiAccount = (() => {
     let text;
     try {
       giveUpIn(TIMEOUT_MS + (payload ? payload.length / SEND_BYTES_PER_MS : 0));
-      res = await fetch(base.replace(/\/$/, '') + path, { method, headers, body: payload, signal: ctrl.signal });
+      // no-store: Chromium otherwise makes a request wait, for up to 20 s, while
+      // a page that was left still has the same request under way.
+      res = await fetch(base.replace(/\/$/, '') + path, { method, headers, body: payload, signal: ctrl.signal, cache: 'no-store' });
       giveUpIn(TIMEOUT_MS);
       text = await readBody(res, () => giveUpIn(TIMEOUT_MS));
     } catch (e) {
@@ -277,6 +291,9 @@ window.PiAccount = (() => {
 
   async function finishSignIn(data) {
     setSignedOutHere(null);
+    // The account exists, so a 401 was wrongly taken to mean that it was
+    // deleted (see sessionRefused).
+    if (deletedIds().includes(data.user.id)) setDeletedIds(deletedIds().filter(id => id !== data.user.id));
     await saveSession({ token: data.token, expiresAt: data.expiresAt, user: data.user });
     const claimed = await claimDeviceRuns();
     PiSync.syncNow();
@@ -440,9 +457,11 @@ window.PiAccount = (() => {
   // it failed. If the server answers 401, sessionRefused goes on with the
   // deletion. With no answer it stays, for the next sync or page load.
   async function checkDeletion(s) {
+    const { key } = deletion();
     try {
       await api('GET', '/v1/me', undefined, { session: s });
-      dropUnconfirmedDeletion();
+      // Not one made meanwhile, by a page opened after this one was left.
+      if ((deletion() || {}).key === key) dropUnconfirmedDeletion();
     } catch (e) { /* see above */ }
   }
 
@@ -455,18 +474,18 @@ window.PiAccount = (() => {
   // the account: signs out, then deletes the runs. A call while one is under
   // way gets the same promise.
   let finishing = null;
-  const deletedIds = new Set(); // the ids of the accounts this page has done that for
+  const deletionListeners = new Set(); // called when that is done
   function finishDeletion(ids) {
     finishing = finishing || deleteHere(ids).finally(() => { finishing = null; });
     return finishing;
   }
 
-  // Whether this page has finished deleting the account with this id, once a
-  // deletion under way has ended. Not for a sync to wait for: the deletion
-  // waits for the sync to end.
+  // Whether a page in this tab has finished deleting the account with this
+  // id, once a deletion under way has ended. Not for a sync to wait for: the
+  // deletion waits for the sync to end.
   async function deletionFinished(id) {
     if (finishing) await finishing;
-    return deletedIds.has(id);
+    return deletedIds().includes(id);
   }
 
   async function deleteHere(ids) {
@@ -483,7 +502,8 @@ window.PiAccount = (() => {
     }
     ids.forEach(PiSync.forget);
     setDeletion(null);
-    ids.forEach(id => deletedIds.add(id));
+    setDeletedIds([...deletedIds(), ...ids]);
+    deletionListeners.forEach(fn => fn());
   }
 
   // Goes on with a Delete account that an earlier page didn't finish.
@@ -513,13 +533,18 @@ window.PiAccount = (() => {
       session = stored;
       listeners.forEach(fn => fn(session));
     }
+    if (window.PiRecorder) PiRecorder.forgetOwners(deletedIds());
     await resumeDeletion();
     if (session) PiSync.syncNow();
   }
-  // Resolves when the last such return has been dealt with.
+  // Resolves when the last such return has been dealt with, or after
+  // RESUME_WAIT_MS: with an unfinished Delete account, resume asks the server,
+  // which can take TIMEOUT_MS, and the game writes no run while it waits.
+  const RESUME_WAIT_MS = 2000;
   let resumed = Promise.resolve();
   window.addEventListener('pageshow', (ev) => {
-    if (ev.persisted && canSignIn()) resumed = resume().catch(() => {});
+    if (!ev.persisted || !canSignIn()) return;
+    resumed = Promise.race([resume().catch(() => {}), new Promise(res => setTimeout(res, RESUME_WAIT_MS))]);
   });
 
   function userId() { return session && session.user ? session.user.id : null; }
@@ -538,6 +563,8 @@ window.PiAccount = (() => {
     // For a page's own pageshow listener, added after this file's (see resume).
     resumed: () => resumed,
     onChange(fn) { listeners.add(fn); },
+    // fn is called when an account and its runs here have been deleted.
+    onDeleted(fn) { deletionListeners.add(fn); },
   };
 })();
 

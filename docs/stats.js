@@ -271,7 +271,7 @@
     try { fromHash = decodeURIComponent(fromHash); } catch (e) { /* a broken link: use it as it is */ }
     // The sequence shown can lose its last run (another account signed in).
     if (!seqId || !counts.has(seqId)) {
-      seqChosen = false;
+      seqChosen = counts.has(fromHash) && !!(history.state && history.state.seqChosen);
       if (counts.has(fromHash)) seqId = fromHash;
       else seqId = allRuns.reduce((a, b) => (b.startedAt > a.startedAt ? b : a)).seq;
     }
@@ -313,7 +313,8 @@
     seqChosen = true;
     mode = 'all';
     runsShown = RUNS_PAGE;
-    history.replaceState(null, '', '#' + encodeURIComponent(seqId));
+    // Kept with the address, for when this page is loaded again.
+    history.replaceState({ seqChosen: true }, '', '#' + encodeURIComponent(seqId));
     render();
   });
 

@@ -220,6 +220,12 @@ test('History\'s link opens a new game page for another sequence, and History li
   await back('/stats.html*');
   expect(await marked()).toBe('history');
   await expect(page.locator('#runs-table tbody tr')).toHaveCount(2);
+
+  // The sequence chosen stays chosen when History is loaded again.
+  await page.reload();
+  await expect(page.locator('#seq-filter')).toHaveValue('e');
+  await page.locator('.back-link').click();
+  await at('/index.html#e');
 });
 
 test('a run that a newer game page closed stays closed: Back loads an empty game', async () => {
@@ -236,6 +242,47 @@ test('a run that a newer game page closed stays closed: Back loads an empty game
   await expect(shown()).toHaveCount(0);
   await expect.poll(marked).toBeNull();
   expect(await runs()).toEqual(left);
+});
+
+test('a digit typed while the page loads itself again is not recorded', async () => {
+  await typeDigits('1415');
+  await openHistory();
+  await page.evaluate(() => { location.href = 'index.html'; });
+  await at('/index.html');
+  await gameReady();
+  const left = [{ typed: 4, closed: true, end: 'left', owner: null }];
+  await back('/stats.html*');
+  // The server takes 1.5 s to send the page.
+  slowFile = '/';
+  await back('/');
+  await page.waitForTimeout(400);
+  await page.keyboard.press('9', { noWaitAfter: true });
+  await expect(shown()).toHaveCount(0);
+  await gameReady();
+  expect(await runs()).toEqual(left);
+});
+
+test('runs finished while the stored run is being read after Back are kept, and the closed one stays as it is', async () => {
+  await page.evaluate(() => {
+    const read = RunStore.summary;
+    RunStore.summary = async (id) => { await new Promise(res => setTimeout(res, 1500)); return read.call(RunStore, id); };
+  });
+  await typeDigits('1415');
+  await openHistory();
+  await page.evaluate(() => { location.href = 'index.html'; });
+  await at('/index.html');
+  await gameReady();
+  const [left] = await page.evaluate(() => RunStore.all());
+  await back('/stats.html*');
+  await back('/');
+  await page.locator('#reset-btn').click();
+  await typeDigits('141');
+  await page.locator('#reset-btn').click();
+  await typeDigits('14');
+  await page.evaluate(() => PiRecorder.flush());
+  await expect.poll(async () => (await runs()).map(r => [r.typed, r.closed, r.end]).sort())
+    .toEqual([[2, false, null], [3, true, 'restart'], [4, true, 'left']]);
+  expect(await page.evaluate(async id => (await RunStore.all()).find(r => r.id === id), left.id)).toEqual(left);
 });
 
 test('settings changed on a newer game page are used after Back', async () => {
@@ -578,6 +625,117 @@ test.describe('signed in', () => {
       await expect.poll(runs).toEqual([{ typed: 2, closed: true, end: 'restart', owner: null }]);
     });
   }
+
+  test('Back after a lost Delete account answer, then Restart: the deleted run is not stored again', async () => {
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await typeDigits('1415');
+    await mark('game');
+    await openHistory();
+    const reconnect = loseDeleteAnswer();
+    await pressDelete();
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    reconnect();
+    const held = holdAnswers(r => r.name === '/v1/me' && r.from === '/');
+    await back('/');
+    await expect.poll(() => held.count).toBe(1);
+    await page.locator('#reset-btn').click();
+    await typeDigits('1');
+    held.release();
+    await expect.poll(() => page.evaluate(() => PiAccount.userId())).toBeNull();
+    await page.evaluate(() => PiRecorder.flush());
+    await expect.poll(runs).toEqual([{ typed: 1, closed: false, end: null, owner: null }]);
+    expect(await marked()).toBe('game');
+  });
+
+  test('Back after a failed Delete account when the server does not answer: runs are stored after 2 s', async () => {
+    await typeDigits('1');
+    await page.locator('#reset-btn').click();
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await openHistory();
+    let offline = true;
+    let held = 0;
+    api.beforeAnswer = (r) => {
+      if (offline) return 'drop';
+      if (r.name === '/v1/me') { held += 1; return new Promise(() => {}); }
+      return undefined;
+    };
+    // The request doesn't reach the server: the stub has deleted the
+    // account by now, so it gets it back.
+    const account = api.users.get('user-a');
+    await pressDelete();
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    api.users.set('user-a', account);
+    offline = false;
+    await back('/');
+    await expect.poll(() => held).toBeGreaterThan(0);
+    await typeDigits('1415');
+    await page.locator('#reset-btn').click();
+    await typeDigits('14');
+    await page.evaluate(() => PiRecorder.flush());
+    await expect.poll(async () => (await runs()).map(r => [r.typed, r.closed, r.owner]).sort(), { timeout: 4000 })
+      .toEqual([[1, true, 'user-a'], [2, false, 'user-a'], [4, true, 'user-a']]);
+  });
+
+  test('an old answer to a game page does not undo a later Delete account on History', async () => {
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await typeDigits('1415');
+    await page.locator('#reset-btn').click();
+    await page.evaluate(() => PiSync.idle());
+    await openHistory();
+    // The first Delete account doesn't reach the server.
+    const account = api.users.get('user-a');
+    let reconnect = loseDeleteAnswer();
+    await pressDelete();
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    reconnect();
+    api.users.set('user-a', account);
+    // The game page asks whether the account exists, and is left before the
+    // answer (200) arrives.
+    const held = holdAnswers(r => r.name === '/v1/me' && r.method === 'GET' && r.from === '/');
+    const slow = api.beforeAnswer;
+    await back('/');
+    await expect.poll(() => held.count).toBe(1);
+    await openHistory();
+    let gone = false;
+    api.beforeAnswer = (r) => {
+      gone = gone || r.method === 'DELETE';
+      return gone ? 'drop' : slow(r);
+    };
+    await pressDelete();
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    api.beforeAnswer = null;
+    held.release();
+    await page.waitForTimeout(300);
+    await back('/');
+    await expect.poll(() => page.evaluate(() => PiAccount.userId())).toBeNull();
+    await expect.poll(runs).toEqual([]);
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('pi-sync-') || k === 'pi-deletion'))).toEqual([]);
+  });
+
+  test('History left during Delete account, whose answer is lost: on return to History the message says the account is deleted', async () => {
+    await typeDigits('1415');
+    await page.locator('#reset-btn').click();
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await openHistory();
+    await mark('history');
+    let count = 0;
+    let lose;
+    const lost = new Promise((res) => { lose = () => res('drop'); });
+    api.beforeAnswer = (r) => {
+      if (r.method !== 'DELETE') return undefined;
+      count += 1;
+      return lost;
+    };
+    await pressDelete();
+    await expect.poll(() => count).toBe(1);
+    await back('/');
+    await expect.poll(() => page.evaluate(() => PiAccount.userId())).toBeNull();
+    await page.evaluate(() => PiAccount.resumed());
+    lose();
+    await forward('/stats.html*');
+    expect(await marked()).toBe('history');
+    await message().toHaveText('Account deleted.');
+  });
 
   test('in the app, a page left during a sync stores nothing from the old answer after Back, when the account was deleted', async () => {
     // As in the Android app, reading the session takes a moment, so the old

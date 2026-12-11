@@ -46,16 +46,26 @@ window.PiRecorder = (() => {
   let saveTimer = null;
   let added = false;  // whether any entry was ever added (runs without are not kept)
   let stored = false; // whether this run has been written to the store
-  // A promise of whether any write of this run has succeeded.
-  let written = Promise.resolve(false);
-  let settingsLeft = null; // the settings when the page was last left, as JSON
-  // Set from when the page is left and kept for Back (the back/forward cache)
-  // until checkRestored has compared the run in progress with the stored one:
-  // a promise of whether the run may be written. No run is written meanwhile,
-  // as a newer page may have closed it, sent it to the server or deleted it.
-  let hold = null;
-  let endHold = null;  // resolves `hold`
-  let timesLeft = 0;   // how many times the page has been left and kept
+  // The runs this page still writes: the one in progress, and finished ones
+  // waiting for mayWrite. Run record -> {written, checked, begunEarly, deleted}:
+  //   written: a promise of whether any write of the run has succeeded;
+  //   checked: timesLeft when the run was last known to be safe to write;
+  //   begunEarly: it began after the page came back, before accountRead, so
+  //     its owner may be the account of before;
+  //   deleted: the ids of the accounts in the last forgetOwners, whose runs
+  //     in the store may not be deleted yet.
+  const live = new Map();
+  // How many times the page has been left and kept for Back (the back/forward
+  // cache). After each, mayWrite compares a run with its stored copy before
+  // it is written again: a newer page may have closed the run, sent it to the
+  // server or deleted it.
+  let timesLeft = 0;
+  // Resolves when the page has been shown again after it was last left, and
+  // sync.js knows who is signed in now.
+  let accountRead = Promise.resolve();
+  let accountIsRead = null; // resolves accountRead; null when it is resolved
+  let reloading = false;    // the page is loading itself again (reloadPage)
+  let settingsLeft = null;  // the settings when the page was last left, as JSON
   // What the timeline has said so far, per entry index.
   let chars = [], codes = [], poss = [], misses = [];
   let lastOffset = 0, lastMode = null, lastBudget = null, lastEnd = null;
@@ -286,7 +296,12 @@ window.PiRecorder = (() => {
     unsaved = 0;
     added = false;
     stored = false;
-    written = Promise.resolve(false);
+    live.set(run, {
+      written: Promise.resolve(false),
+      checked: accountIsRead ? -1 : timesLeft,
+      begunEarly: !!accountIsRead,
+      deleted: [],
+    });
     chars = []; codes = []; poss = []; misses = [];
     lastOffset = state.seqOffset;
     lastMode = state.mode;
@@ -336,27 +351,65 @@ window.PiRecorder = (() => {
     return JSON.parse(JSON.stringify(r));
   }
 
-  // Resolves true when the copy was written.
-  function write(copy) {
-    return RunStore.put(copy).then(() => true, (err) => {
+  // Writes a copy of run r. Resolves with whether it was written.
+  function write(r, copy) {
+    const writing = RunStore.put(copy).then(() => true, (err) => {
       console.warn('Could not save the run:', err);
       return false;
     });
+    const at = live.get(r);
+    if (at) {
+      const before = at.written;
+      at.written = writing.then(ok => ok || before);
+    }
+    return writing;
+  }
+
+  // Whether run r can be written without waiting for mayWrite.
+  function isChecked(r) {
+    return live.get(r).checked === timesLeft;
+  }
+
+  // Whether run r may be written: not when its stored copy is closed, or is
+  // gone, since the page was last left. An account that the user signed in to
+  // on another page has taken the stored copy, so r gets its owner.
+  async function mayWrite(r) {
+    const at = live.get(r);
+    while (at.checked !== timesLeft) {
+      const visit = timesLeft;
+      await accountRead;
+      const wasStored = await at.written;
+      let now = null;
+      let read = true;
+      try {
+        now = await RunStore.summary(r.id);
+      } catch (e) {
+        read = false; // the store can't be read
+      }
+      if (visit !== timesLeft) continue; // left again meanwhile
+      if (read && (now ? now.closed : wasStored)) return false;
+      if (now && now.owner) {
+        if (!at.deleted.includes(now.owner)) r.owner = now.owner;
+      } else if (at.begunEarly) r.owner = owner();
+      at.begunEarly = false;
+      at.checked = visit;
+    }
+    return true;
   }
 
   function save() {
-    if (!run || !added || !window.RunStore) return Promise.resolve(true);
-    if (hold) {
+    const r = run;
+    if (!r || !added || !window.RunStore) return Promise.resolve(true);
+    if (!isChecked(r)) {
       unsaved = Math.max(unsaved, 1);
-      return hold.then(ok => (ok && run && unsaved > 0 ? save() : written));
+      return mayWrite(r).then((ok) => {
+        if (!ok || run !== r) return true;
+        return unsaved > 0 ? save() : live.get(r).written;
+      });
     }
-    const copy = snapshot(run);
-    const writing = write(copy);
-    const before = written;
-    written = writing.then(ok => ok || before);
-    return writing.then((ok) => {
+    return write(r, snapshot(r)).then((ok) => {
       // Write it again at the next save, or when the page is hidden.
-      if (!ok && run && run.id === copy.id) unsaved = Math.max(unsaved, 1);
+      if (!ok && run === r) unsaved = Math.max(unsaved, 1);
       return ok;
     });
   }
@@ -417,6 +470,7 @@ window.PiRecorder = (() => {
   }
 
   function observe() {
+    if (reloading) return;
     // A run starts with its first entry (typed, pasted or skipped). A
     // skip-ahead before it only moves the starting point (state.seqOffset),
     // which the run takes as its seqOffset when it begins.
@@ -526,6 +580,7 @@ window.PiRecorder = (() => {
     run = null;
     dropLock();
     if (!added) {
+      live.delete(finished);
       if (stored && window.RunStore) RunStore.delete(finished.id);
       return;
     }
@@ -545,14 +600,15 @@ window.PiRecorder = (() => {
     if (!window.RunStore) return;
     const copy = snapshot(finished);
     const close = () => {
-      copy.owner = finished.owner; // checkRestored may have changed it
+      copy.owner = finished.owner; // can have changed since (mayWrite, forgetOwners)
       // Nothing writes this run again later, so a failed write is tried once more.
-      write(copy).then(ok => ok || write(copy)).then((ok) => {
-        if (ok && window.PiSync) PiSync.runClosed();
-      });
+      return write(finished, copy).then(ok => ok || write(finished, copy));
     };
-    if (hold) hold.then((ok) => { if (ok) close(); });
-    else close();
+    const closing = isChecked(finished) ? close() : mayWrite(finished).then(ok => ok && close());
+    closing.then((ok) => {
+      live.delete(finished);
+      if (ok && window.PiSync) PiSync.runClosed();
+    });
   }
 
   // Runs a previous page left open (the app was closed mid-run) are closed
@@ -584,11 +640,19 @@ window.PiRecorder = (() => {
     settingsLeft = JSON.stringify(settingsSnapshot());
     if (!ev.persisted) return;
     timesLeft += 1;
-    if (!hold) hold = new Promise(res => { endHold = res; });
+    if (!accountIsRead) accountRead = new Promise(res => { accountIsRead = res; });
   });
   window.addEventListener('pageshow', (ev) => {
     if (!ev.persisted) return;
+    // It was loading itself again when the user went to another page.
+    if (reloading) { reloadPage(); return; }
     if (run && !releaseLock) releaseLock = holdLock(run.id);
+    const visit = timesLeft;
+    (window.PiAccount ? PiAccount.resumed() : Promise.resolve()).then(() => {
+      if (visit !== timesLeft || !accountIsRead) return;
+      accountIsRead();
+      accountIsRead = null;
+    });
     checkRestored();
   });
 
@@ -597,50 +661,33 @@ window.PiRecorder = (() => {
   // deleted with its account, or closed as left by a newer game page (writing
   // it again would change a run that sync may already have sent); or no run is
   // in progress and the settings were changed on a newer game page. Otherwise
-  // the run goes on, and can be written again.
+  // the run goes on.
   // Chromium sends visibilitychange before pageshow, so a run whose time was
   // up has already ended here by then.
   async function checkRestored() {
     const was = run;
-    const visit = timesLeft;
-    if (window.PiAccount) await PiAccount.resumed();
-    const ok = await mayWrite(was);
-    // Left again meanwhile: the next return checks the run.
-    if (visit !== timesLeft) return;
-    const reload = run === was && (was ? !ok
-      : !!settingsLeft && settingsLeft !== JSON.stringify(settingsSnapshot()));
-    if (reload) run = null;
-    // A run begun since the return may have the owner of before it.
-    else if (run !== was && run) run.owner = owner();
-    const end = endHold;
-    hold = endHold = null;
-    if (end) end(ok);
-    if (run && unsaved > 0) save();
-    if (reload) reloadPage();
-  }
-
-  // Whether run r, in progress when the page was left, may be written again:
-  // not when the stored run is closed now, or is gone. An account that the
-  // user signed in to meanwhile has taken the stored run, so r gets its owner.
-  async function mayWrite(r) {
-    if (!r) return true;
-    const wasStored = await written;
-    let now;
-    try {
-      now = await RunStore.summary(r.id);
-    } catch (e) {
-      return true; // the store can't be read
+    if (was) {
+      const ok = await mayWrite(was);
+      if (run !== was) return; // Restart was pressed
+      if (!ok) reloadPage();
+      else if (unsaved > 0) save();
+      return;
     }
-    if (now ? now.closed : wasStored) return false;
-    if (now && now.owner) r.owner = now.owner;
-    return true;
+    const visit = timesLeft;
+    await accountRead;
+    if (visit !== timesLeft || run || !settingsLeft) return;
+    if (settingsLeft !== JSON.stringify(settingsSnapshot())) reloadPage();
   }
 
   // Loads this page again, without closing the runs left open: a newer game
   // page in this tab, which Forward returns to, can have one in progress. The
-  // next game page that opens closes them.
+  // next game page that opens closes them. Until the page is gone, nothing
+  // more is recorded: the digits still on the display would become a new run.
   const RELOADED_KEY = 'pi-game-reloaded';
   function reloadPage() {
+    reloading = true;
+    run = null;
+    dropLock();
     try { sessionStorage.setItem(RELOADED_KEY, '1'); } catch (e) { /* storage unavailable */ }
     location.reload();
   }
@@ -656,12 +703,22 @@ window.PiRecorder = (() => {
 
   // Someone signed in during a run made signed out: it joins their account,
   // as the stored runs do (claimDeviceRuns in sync.js).
-  if (window.PiAccount) PiAccount.onChange(() => { if (run && !run.owner) run.owner = owner(); });
+  if (window.PiAccount) {
+    PiAccount.onChange(() => {
+      for (const r of live.keys()) if (!r.owner) r.owner = owner();
+    });
+  }
 
-  // These accounts were deleted, and sync.js is about to delete their runs. A
-  // run in progress goes on as a run of no account.
+  // These accounts were deleted, and sync.js is about to delete their stored
+  // runs. A run in progress goes on as a run of no account. It is written as
+  // one first, so that its stored copy stays.
   function forgetOwners(ids) {
-    if (run && ids.includes(run.owner)) run.owner = null;
+    for (const [r, at] of live) {
+      at.deleted = ids;
+      if (!ids.includes(r.owner)) continue;
+      r.owner = null;
+      if (r === run) save();
+    }
   }
 
   const ready = wasReloaded() ? Promise.resolve(0) : closeLeftRuns();
