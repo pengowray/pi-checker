@@ -251,8 +251,21 @@ test('a run that a newer game page closed stays closed: Back loads an empty game
   expect(await runs()).toEqual(left);
 });
 
+// Types digits in the game page now open, 400 ms after Back returns to it. The
+// page does this itself: while a page is being replaced, Playwright holds back
+// key presses until the new page is there.
+// sessionStorage then has how many digits the page shows.
+const typeAfterReturn = digits => page.evaluate((digits) => {
+  window.addEventListener('pageshow', () => setTimeout(() => {
+    for (const key of digits) document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    sessionStorage.setItem('test-shown', document.querySelectorAll('#user-digits .digit').length);
+  }, 400), { once: true });
+}, digits);
+const shownAfterReturn = () => page.evaluate(() => sessionStorage.getItem('test-shown'));
+
 test('a digit typed while the page loads itself again is not recorded', async () => {
   await typeDigits('1415');
+  await typeAfterReturn('9');
   await openHistory();
   await page.evaluate(() => { location.href = 'index.html'; });
   await at('/index.html');
@@ -262,10 +275,9 @@ test('a digit typed while the page loads itself again is not recorded', async ()
   // The server takes 1.5 s to send the page.
   slowFile = '/';
   await back('/');
-  await page.waitForTimeout(400);
-  await page.keyboard.press('9', { noWaitAfter: true });
   await expect(shown()).toHaveCount(0);
   await gameReady();
+  expect(await shownAfterReturn()).toBe('5');
   expect(await runs()).toEqual(left);
 });
 
@@ -277,6 +289,7 @@ async function stopLoading() {
 }
 
 test('runs typed after the page was stopped while it loaded itself again are recorded', async () => {
+  await setMode('practice');
   await typeDigits('1415');
   await openHistory();
   await page.evaluate(() => { location.href = 'index.html'; });
@@ -289,8 +302,14 @@ test('runs typed after the page was stopped while it loaded itself again are rec
   await stopLoading();
   // The page stays as it was. The digits on the display are those of the run
   // that the newer page closed, so a digit added to them is not recorded.
+  // Nor are digits typed after those are erased: the clock still runs from the
+  // start of that run.
   await expect(shown()).toHaveCount(4);
+  expect(await page.evaluate(() => state.mode)).toBe('practice');
   await page.keyboard.press('9');
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
+  await expect(shown()).toHaveCount(0);
+  await typeDigits('1');
   await page.locator('#reset-btn').click();
   await typeDigits('141');
   await page.locator('#reset-btn').click();
@@ -298,6 +317,32 @@ test('runs typed after the page was stopped while it loaded itself again are rec
   await page.evaluate(() => PiRecorder.flush());
   await expect.poll(async () => (await runs()).map(r => [r.typed, r.closed, r.end]).sort())
     .toEqual([[2, false, null], [3, true, 'restart'], [4, true, 'left']]);
+});
+
+test('digits typed while the page loads itself again for changed settings do not disturb the next run', async () => {
+  await typeAfterReturn('14');
+  await page.evaluate(() => { location.href = 'index.html?2'; });
+  await at('/index.html?2');
+  await gameReady();
+  await page.locator('#theme-toggle').click();
+  slowFile = '/';
+  await back('/');
+  await page.waitForFunction(() => performance.getEntriesByType('navigation')[0].type === 'reload');
+  await gameReady();
+  slowFile = null;
+  expect(await shownAfterReturn()).toBe('2');
+  await expect(shown()).toHaveCount(0);
+  await typeDigits('141');
+  await page.evaluate(() => PiRecorder.flush());
+  // The two digits are a run of their own when their last write, begun as the
+  // page went, was finished. The next game page closes it.
+  const list = async () => (await runs()).map(r => [r.typed, r.closed, r.end]).filter(r => r[0] !== 2);
+  expect(await list()).toEqual([[3, false, null]]);
+  await page.evaluate(() => { location.href = 'index.html?3'; });
+  await at('/index.html?3');
+  await gameReady();
+  await expect.poll(list).toEqual([[3, true, 'left']]);
+  expect((await runs()).filter(r => !r.closed)).toEqual([]);
 });
 
 test('the first run typed after a stopped reload for changed settings is recorded, and goes on after Back', async () => {

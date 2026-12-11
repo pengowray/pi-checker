@@ -66,8 +66,8 @@ window.PiRecorder = (() => {
   let accountIsRead = null; // resolves accountRead; null when it is resolved
   let reloading = false;    // the page has begun to load itself again (reloadPage)
   // The digits on the display belong to a run that this page may not write
-  // any more (see reloadPage). They are not recorded, nor are digits added to
-  // them, until the display has been cleared.
+  // any more (see reloadPage). Nothing is recorded until the display is cleared
+  // (beforeClear), which also sets the game's clock back to 0.
   let skipShown = false;
   let settingsLeft = null;  // the settings when the page was last left, as JSON
   // What the timeline has said so far, per entry index.
@@ -474,8 +474,7 @@ window.PiRecorder = (() => {
   }
 
   function observe() {
-    if (skipShown && state.entries.length > 0) return;
-    skipShown = false;
+    if (skipShown) return;
     // A run starts with its first entry (typed, pasted or skipped). A
     // skip-ahead before it only moves the starting point (state.seqOffset),
     // which the run takes as its seqOffset when it begins.
