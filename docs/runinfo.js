@@ -118,26 +118,65 @@ window.RunInfo = (() => {
     return Math.max(0, (s.activeMs || 0) - (s.awayMs || 0));
   }
 
-  // The run's timeline on the game's clock: the events without "p" and "r",
-  // with the time left out that the clock didn't count, so that the last
-  // event's time agrees with activeMs (the Time column in History).
-  //   - Practice paused, or its page hidden: from "p" to the next event.
-  //     Before engine 4 the clock ran on then, so it stays in.
-  //   - After the run ended ("e"), until the user continued in practice.
+  // The run's timeline on the game's clock, for Replay: the events without "p"
+  // and "r", and without the time that the clock didn't count. It ends at
+  // activeMs, so a replay is as long as the Time column in History says.
+  // The clock doesn't count the time
+  //   - before the first typed digit: skipped or pasted digits can come first;
+  //   - when Practice was paused or its page hidden: from "p" to "r". Before
+  //     engine 4 the clock ran on then, so that time stays in;
+  //   - after the run ended ("e"), until the user continued in Practice. A
+  //     check can still change a digit ("=") in that time.
   function clockTimeline(run) {
-    const stands = (run.engine || 1) >= 4;
-    let mode = run.mode, idle = false, ended = false;
-    let before = 0, left = 0; // the previous event's time; ms left out so far
-    const out = [];
-    for (const ev of Array.isArray(run.timeline) ? run.timeline : []) {
+    const events = (Array.isArray(run.timeline) ? run.timeline : [])
+      .filter(ev => Array.isArray(ev) && Number.isFinite(ev[0]));
+    const activeMs = run.summary && run.summary.activeMs;
+    const stops = (run.engine || 1) >= 4;
+    let mode = run.mode, started = false, idle = false, ended = false;
+    let before = 0;
+    // For each event: the time since the event before it, whether the clock
+    // counted it, and whether the clock had started.
+    const steps = events.map((ev) => {
       const [t, kind] = ev;
-      if (ended || (stands && idle && mode === 'practice')) left += t - before;
-      before = t;
-      if (kind === 'p' || kind === 'r') { idle = kind === 'p'; continue; }
-      if (kind === 'm') mode = ev[2];
-      ended = kind === 'e';
-      if (ended) idle = false;
-      out.push([t - left, ...ev.slice(1)]);
+      const step = {
+        ev, ms: Math.max(0, t - before), started,
+        counted: started && !ended && !(stops && idle && mode === 'practice'),
+      };
+      before = Math.max(before, t);
+      if (kind === '+' && !String(ev[3]).includes('s')) started = true;
+      if (kind === 'p' || kind === 'r') idle = kind === 'p';
+      else if (kind === 'm') mode = ev[2];
+      if (kind === 'e') { ended = true; idle = false; } else if (kind !== '=') ended = false;
+      return step;
+    });
+
+    // When a Sprint or Bullet run went on in Practice after all its digits had
+    // been erased, the run names only Practice and has no "m", so too much can
+    // have been left out above. The first stretches left out then get back what
+    // is missing from activeMs. (A run with no "e" at its end can be longer
+    // than its events, so there it isn't known whether anything is missing.)
+    let missing = ended && Number.isFinite(activeMs)
+      ? activeMs - steps.reduce((sum, s) => sum + (s.counted ? s.ms : 0), 0) : 0;
+    if (missing < 100) missing = 0; // the two clocks are read at different moments
+
+    const out = [];
+    let at = 0;
+    for (const { ev, ms, counted, started: running } of steps) {
+      if (counted) at += ms;
+      else if (running) {
+        const back = Math.min(ms, missing);
+        at += back;
+        missing -= back;
+      }
+      if (ev[1] !== 'p' && ev[1] !== 'r') out.push([at, ...ev.slice(1)]);
+    }
+
+    // The end. A run that was left, or is still in progress, has no "e" there.
+    if (out.length && Number.isFinite(activeMs)) {
+      if (out[out.length - 1][1] === 'e') {
+        const prev = out.length > 1 ? out[out.length - 2][0] : 0;
+        if (activeMs >= prev) out[out.length - 1][0] = activeMs;
+      } else if (activeMs > at) out.push([activeMs, 'e', run.end || null]);
     }
     return out;
   }

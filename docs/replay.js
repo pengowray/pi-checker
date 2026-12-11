@@ -38,7 +38,7 @@
   // ---- The run ----
   let run = null;
   let def = null;            // SEQUENCES entry, or null for an unknown id
-  let tl = [];               // run.timeline, without its "p" and "r" events
+  let tl = [];               // the run's events on the game's clock (RunInfo.clockTimeline)
   let total = 0;             // run time of the last event, ms
   let gs = 0;                // digits per group, 0 when not grouped
   let spaceBoundaries = null;
@@ -660,8 +660,6 @@
   function setup(r) {
     run = r;
     def = SEQUENCES[run.seq] || null;
-    // Without "p" and "r" (paused or away, and back), which change nothing on
-    // the display, a run that was left ends at its last change.
     tl = RunInfo.clockTimeline(run);
     runTimeList = runTimes();
     total = tl.length ? tl[tl.length - 1][0] : 0;

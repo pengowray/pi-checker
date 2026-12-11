@@ -310,20 +310,166 @@ test('a stored run whose first mode has only skipped entries is named by the mod
   await expect(page.locator('#run-what')).toHaveText('DOOM rndtable · Hey, not too rough');
 });
 
-test('a run that was left ends at its last change, not when the page was hidden', async ({ page }) => {
+// Records a run in the game, then checks that Replay is as long as the Time
+// column in History says. Returns the stored run.
+const sameTime = async (page, count = 1) => {
+  await page.evaluate(() => PiRecorder.flush());
+  await page.goto('/stats.html');
+  const row = page.locator('#runs-table tbody tr').first();
+  await expect(page.locator('#runs-table tbody tr')).toHaveCount(count);
+  const cells = await row.locator('td').allInnerTexts();
+  const href = await row.locator('a').getAttribute('href');
+  const run = await page.evaluate(id => RunStore.get(id), new URL(href, 'http://x').searchParams.get('id'));
+  await page.goto('/' + href);
+  await expect(page.locator('#time-total')).toHaveText(cells[5]);
+  expect(await page.evaluate(() => PiReplay.total)).toBe(run.summary.activeMs);
+  return run;
+};
+const setMode = (page, mode) => page.evaluate((mode) => {
+  document.querySelector(`input[name="mode"][value="${mode}"]`).closest('label').click();
+}, mode);
+const setHidden = (page, hidden) => page.evaluate((hidden) => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, hidden);
+// The digits on the display at run time t, read once they have been drawn.
+const digitsAt = (page, t) => page.evaluate(async (t) => {
+  PiReplay.seek(t);
+  for (let i = 0; i < 2; i++) await new Promise(res => requestAnimationFrame(res));
+  return [...document.querySelectorAll('#user-digits .digit')].map(d => d.textContent);
+}, t);
+
+const recorded = {
+  'Practice paused, then continued': async (page) => {
+    await setMode(page, 'practice');
+    await typeDigits(page, '141');
+    await page.locator('#stop-btn').click();
+    await page.waitForTimeout(1500);
+    await typeDigits(page, '59');
+    await page.waitForTimeout(300);
+    await page.locator('#reset-btn').click();
+  },
+  'Practice paused, then Restart': async (page) => {
+    await setMode(page, 'practice');
+    await typeDigits(page, '141');
+    await page.waitForTimeout(600);
+    await page.locator('#stop-btn').click();
+    await page.waitForTimeout(1500);
+    await page.locator('#reset-btn').click();
+  },
+  'Practice with the page hidden': async (page) => {
+    await setMode(page, 'practice');
+    await typeDigits(page, '141');
+    await setHidden(page, true);
+    await page.waitForTimeout(1500);
+    await setHidden(page, false);
+    await typeDigits(page, '59');
+    await page.locator('#reset-btn').click();
+  },
+  'a run in progress, 1.5 s after its last digit': async (page) => {
+    await typeDigits(page, '141');
+    await page.waitForTimeout(1500);
+  },
+  'Practice in progress, paused': async (page) => {
+    await setMode(page, 'practice');
+    await typeDigits(page, '141');
+    await page.waitForTimeout(1200);
+    await page.locator('#stop-btn').click();
+    await page.waitForTimeout(1200);
+  },
+  'Sprint stopped with its digit erased, then continued in Practice': async (page) => {
+    await setMode(page, 'sprint');
+    await typeDigits(page, '1');
+    await page.keyboard.press('Backspace');
+    await page.locator('#stop-btn').click();
+    await page.waitForTimeout(700);
+    await page.locator('#continue-btn').click();
+    await page.waitForTimeout(1500);
+    await typeDigits(page, '141');
+    await page.locator('#reset-btn').click();
+  },
+};
+for (const [name, record] of Object.entries(recorded)) {
+  test(`as long as History says: ${name}`, async ({ page }) => {
+    await page.goto('/');
+    await page.evaluate(() => PiRecorder.ready);
+    await record(page);
+    await sameTime(page);
+  });
+}
+
+test('as long as History says: Bullet with the page hidden and its digit erased, then Practice', async ({ page }) => {
+  page.on('dialog', d => d.accept());
   await page.goto('/');
   await page.evaluate(() => PiRecorder.ready);
-  await typeDigits(page, '141');
-  await page.evaluate(() => PiRecorder.flush());
-  const id = await page.evaluate(async () => {
-    const run = (await RunStore.all())[0];
-    Object.assign(run, { id: 'left-run', closed: true, end: 'left',
-      timeline: [[0, '+', '1', 'c', 0], [500, 'p', 'away'], [9000, 'r'], [9500, '+', '4', 'c', 1], [60000, 'p', 'away']] });
-    await RunStore.put(run);
-    return run.id;
+  await setMode(page, 'bullet');
+  await typeDigits(page, '1');
+  await setHidden(page, true);
+  await page.waitForTimeout(1500);
+  await setHidden(page, false);
+  await page.keyboard.press('Backspace');
+  await setMode(page, 'practice');
+  await typeDigits(page, '14');
+  await page.waitForTimeout(300);
+  await page.locator('#reset-btn').click();
+  await sameTime(page);
+  // The 1.5 s, which the Bullet clock counted, come before the Backspace.
+  expect(await digitsAt(page, 1400)).toEqual(['1']);
+  expect(await digitsAt(page, await page.evaluate(() => PiReplay.total))).toEqual(['1', '4']);
+});
+
+test('as long as History says: digits pasted, then one typed 1.5 s later', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await setMode(page, 'practice');
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData('text', '14159');
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
   });
-  await page.goto('/replay.html?id=' + id);
-  await expect.poll(() => page.evaluate(() => PiReplay.total)).toBe(9500);
-  await page.evaluate(() => PiReplay.seek(PiReplay.total));
-  await expect(page.locator('#user-digits .digit')).toHaveText(['1', '4']);
+  await page.waitForTimeout(1500);
+  await typeDigits(page, '2');
+  await page.waitForTimeout(800);
+  await page.locator('#reset-btn').click();
+  await sameTime(page);
+  // The clock started at the typed digit.
+  expect(await digitsAt(page, 400)).toEqual(['1', '4', '1', '5', '9', '2']);
+});
+
+test('only pasted digits: the replay is 0:00 long and shows them', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await setMode(page, 'practice');
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData('text', '14159');
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+  });
+  await page.waitForTimeout(1200);
+  await page.locator('#reset-btn').click();
+  await sameTime(page);
+  await expect(page.locator('#time-total')).toHaveText('0:00');
+  await expect(page.locator('#user-digits .digit')).toHaveCount(5);
+});
+
+test('a run that was left ends when its clock was last read; the time after its last digit is shortened too', async ({ page }) => {
+  await page.goto('/replay.html');
+  await page.evaluate(() => RunStore.put({
+    id: 'left-run', v: 1, engine: 4, client: 'test', startedAt: Date.now(), endedAt: Date.now(), tz: 0,
+    seq: 'pi', seqOffset: 0, mode: 'hardcore', modes: ['hardcore'], settings: {}, end: 'left', closed: true,
+    summary: { typed: 2, correct: 2, reached: 2, bestStreak: 2, activeMs: 60400, awayMs: 8500 },
+    // An event that can't be read is left out.
+    timeline: [[0, '+', '1', 'c', 0], 7, null, [500, 'p', 'away'], [9000, 'r'], [9500, '+', '4', 'c', 1], [60000, 'p', 'away']],
+  }));
+  await page.goto('/replay.html?id=left-run');
+  await expect(page.locator('#time-total')).toHaveText('1:00');
+  expect(await page.evaluate(() => PiReplay.total)).toBe(60400);
+  expect(await digitsAt(page, 9400)).toEqual(['1']);
+  expect(await digitsAt(page, 9600)).toEqual(['1', '4']);
+  // 51 s without a digit take 2 s at 1x, so 0.2 s at 10x.
+  await page.locator('#speed input[value="10"]').check({ force: true });
+  const start = Date.now();
+  await page.locator('#play-btn').click();
+  await expect.poll(() => page.evaluate(() => PiReplay.now)).toBe(60400);
+  expect(Date.now() - start).toBeLessThan(2500);
 });
