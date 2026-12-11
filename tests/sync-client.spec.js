@@ -920,6 +920,49 @@ test('Delete account: the request never reaches the server, so the account and i
   expect(got.storage['pi-signed-out']).toBeUndefined();
 });
 
+test('Delete account with no connection, then a sync that works: the runs stay when the session ends later', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await openToDelete(page, baseURL, s);
+  let offline = false;
+  s.hooks.unshift((r) => { if (r.method === 'DELETE') offline = true; return offline ? { drop: true } : undefined; });
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+  s.hooks.shift();
+  await page.evaluate(() => PiSync.syncNow());
+  expect((await leftover(page)).storage['pi-deletion']).toBeUndefined();
+  s.tokens.clear();
+  await page.evaluate(() => PiSync.syncNow());
+  await settled(page);
+  expect(await leftover(page)).toMatchObject({ runs: ['a-1', 'c-1', 'h-1'], user: null });
+});
+
+test('Delete account: a sync\'s answer that arrives before the deletion does not stop it from finishing', async ({ page, baseURL }) => {
+  const s = stubServer();
+  loseDeleteAnswer(s);
+  await openToDelete(page, baseURL, s);
+  // The server answers the sync's GET /v1/runs, then DELETE arrives; the
+  // sync's answer reaches the page first.
+  const g = gate();
+  const gDelete = gate();
+  s.hooks.unshift(async (r) => {
+    if (r.path === '/v1/runs' && g.held++ === 0) {
+      await g.opened;
+      return { status: 200, body: { runs: [], cursor: 1, more: false, epoch: s.epoch } };
+    }
+    if (r.method === 'DELETE') { gDelete.held++; await gDelete.opened; }
+    return undefined;
+  });
+  await page.evaluate(() => { PiSync.syncNow(); });
+  await expect.poll(() => g.held).toBe(1);
+  await pressDelete(page);
+  await expect.poll(() => gDelete.held).toBe(1);
+  g.release();
+  await settled(page);
+  gDelete.release();
+  await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  expect(await leftover(page)).toEqual(DELETED);
+});
+
 test('Delete account with no connection, then Sign out: the runs stay', async ({ page, baseURL }) => {
   const s = stubServer();
   await openToDelete(page, baseURL, s);

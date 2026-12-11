@@ -253,6 +253,10 @@ window.PiAccount = (() => {
     let data = null;
     if (text) { try { data = JSON.parse(text); } catch (e) { data = text; } }
     if (res.status === 401 && sent) await sessionRefused(sent.token);
+    // An account that answers still exists, so a 401 later on is for another
+    // reason (an expired session, or a merge) and must not delete its runs.
+    // During deleteAccount the answer can be to a request sent before DELETE.
+    else if (res.ok && sent && !deleting) dropUnconfirmedDeletion();
     if (!res.ok) {
       const msg = (data && data.error) || `${res.status} ${res.statusText}`;
       throw Object.assign(new Error(msg), {
@@ -391,9 +395,11 @@ window.PiAccount = (() => {
   // the ids of the merged accounts when it deletes this one, so they are read
   // before that. Every request sends the same session, so the account deleted
   // is the one that was signed in when the user pressed the button.
+  let deleting = false; // deleteAccount is waiting for the server
   async function deleteAccount() {
     const s = session;
     let ids;
+    deleting = true;
     try {
       const { data: me } = await api('GET', '/v1/me', undefined, { session: s });
       ids = [s.user.id, ...((me && me.user && me.user.mergedFrom) || [])];
@@ -409,6 +415,8 @@ window.PiAccount = (() => {
       const asked = deletion();
       if (!asked || !asked.deleted) throw e;
       ids = asked.ids;
+    } finally {
+      deleting = false;
     }
     await finishDeletion(ids);
   }
