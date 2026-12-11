@@ -64,7 +64,11 @@ window.PiRecorder = (() => {
   // sync.js knows who is signed in now.
   let accountRead = Promise.resolve();
   let accountIsRead = null; // resolves accountRead; null when it is resolved
-  let reloading = false;    // the page is loading itself again (reloadPage)
+  let reloading = false;    // the page has begun to load itself again (reloadPage)
+  // The digits on the display belong to a run that this page may not write
+  // any more (see reloadPage). They are not recorded, nor are digits added to
+  // them, until the display has been cleared.
+  let skipShown = false;
   let settingsLeft = null;  // the settings when the page was last left, as JSON
   // What the timeline has said so far, per entry index.
   let chars = [], codes = [], poss = [], misses = [];
@@ -470,7 +474,8 @@ window.PiRecorder = (() => {
   }
 
   function observe() {
-    if (reloading) return;
+    if (skipShown && state.entries.length > 0) return;
+    skipShown = false;
     // A run starts with its first entry (typed, pasted or skipped). A
     // skip-ahead before it only moves the starting point (state.seqOffset),
     // which the run takes as its seqOffset when it begins.
@@ -574,6 +579,7 @@ window.PiRecorder = (() => {
 
   // Closes the run in progress: the session is being cleared.
   function beforeClear() {
+    skipShown = false;
     if (!run) return;
     observe();
     const finished = run;
@@ -645,7 +651,7 @@ window.PiRecorder = (() => {
   window.addEventListener('pageshow', (ev) => {
     if (!ev.persisted) return;
     // It was loading itself again when the user went to another page.
-    if (reloading) { reloadPage(); return; }
+    if (reloading && !run) { reloadPage(); return; }
     if (run && !releaseLock) releaseLock = holdLock(run.id);
     const visit = timesLeft;
     (window.PiAccount ? PiAccount.resumed() : Promise.resolve()).then(() => {
@@ -681,11 +687,13 @@ window.PiRecorder = (() => {
 
   // Loads this page again, without closing the runs left open: a newer game
   // page in this tab, which Forward returns to, can have one in progress. The
-  // next game page that opens closes them. Until the page is gone, nothing
-  // more is recorded: the digits still on the display would become a new run.
+  // next game page that opens closes them. The user can go on typing until the
+  // new page arrives, and afterwards too when they stop the loading (the
+  // browser's Stop button).
   const RELOADED_KEY = 'pi-game-reloaded';
   function reloadPage() {
     reloading = true;
+    skipShown = state.entries.length > 0;
     run = null;
     dropLock();
     try { sessionStorage.setItem(RELOADED_KEY, '1'); } catch (e) { /* storage unavailable */ }

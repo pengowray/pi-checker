@@ -481,11 +481,16 @@ window.PiAccount = (() => {
   }
 
   // Whether a page in this tab has finished deleting the account with this
-  // id, once a deletion under way has ended. Not for a sync to wait for: the
-  // deletion waits for the sync to end.
+  // id, once a deletion under way has ended. Not when this device is signed
+  // in to that account: then it exists, and a 401 was wrongly taken to mean
+  // that it was deleted (see sessionRefused). The sign-in can have been in
+  // another tab, which doesn't change this tab's list of ids.
+  // Not for a sync to wait for: the deletion waits for the sync to end.
   async function deletionFinished(id) {
     if (finishing) await finishing;
-    return deletedIds().includes(id);
+    if (!deletedIds().includes(id)) return false;
+    const stored = await storedSession();
+    return !stored || stored.user.id !== id;
   }
 
   async function deleteHere(ids) {
@@ -533,7 +538,8 @@ window.PiAccount = (() => {
       session = stored;
       listeners.forEach(fn => fn(session));
     }
-    if (window.PiRecorder) PiRecorder.forgetOwners(deletedIds());
+    // Not the account signed in to now, which exists (see deletionFinished).
+    if (window.PiRecorder) PiRecorder.forgetOwners(deletedIds().filter(id => id !== userId()));
     await resumeDeletion();
     if (session) PiSync.syncNow();
   }

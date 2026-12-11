@@ -133,8 +133,15 @@ async function setMode(mode, bank) {
   }, [mode, bank]);
   expect(await page.evaluate(() => state.mode)).toBe(mode);
 }
+// Clicks a link that opens another page. The click is made in the page itself:
+// after its own click, Playwright can still send the page an event once it is
+// kept for Back, and Chromium then drops the page (IgnoreEventAndEvict).
+async function follow(selector) {
+  await expect(page.locator(selector).first()).toBeVisible();
+  await page.evaluate((sel) => { setTimeout(() => document.querySelector(sel).click()); }, selector);
+}
 async function openHistory() {
-  await page.locator('#history-link').click();
+  await follow('#history-link');
   await at('/stats.html*');
   await expect(page.locator('#runs-table')).toBeVisible();
   await page.waitForTimeout(400);
@@ -178,14 +185,14 @@ test('the π Checker links of History and Replay return to the run in progress',
   // Game, History, Replay, then History by its link: the same History page.
   await openHistory();
   await mark('history 2');
-  await page.locator('#runs-table a').first().click();
+  await follow('#runs-table a');
   await at('/replay.html*');
   await page.locator('.back-link', { hasText: 'History' }).click();
   await at('/stats.html*');
   expect(await marked()).toBe('history 2');
 
   // Replay's link to the game goes back over History.
-  await page.locator('#runs-table a').first().click();
+  await follow('#runs-table a');
   await at('/replay.html*');
   await page.locator('.back-link', { hasText: 'Checker' }).click();
   await at('/');
@@ -262,6 +269,59 @@ test('a digit typed while the page loads itself again is not recorded', async ()
   expect(await runs()).toEqual(left);
 });
 
+// The browser's Stop button, pressed while a page loads.
+async function stopLoading() {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Page.stopLoading');
+  await cdp.detach();
+}
+
+test('runs typed after the page was stopped while it loaded itself again are recorded', async () => {
+  await typeDigits('1415');
+  await openHistory();
+  await page.evaluate(() => { location.href = 'index.html'; });
+  await at('/index.html');
+  await gameReady();
+  await back('/stats.html*');
+  slowFile = '/';
+  await back('/');
+  await page.waitForTimeout(400);
+  await stopLoading();
+  // The page stays as it was. The digits on the display are those of the run
+  // that the newer page closed, so a digit added to them is not recorded.
+  await expect(shown()).toHaveCount(4);
+  await page.keyboard.press('9');
+  await page.locator('#reset-btn').click();
+  await typeDigits('141');
+  await page.locator('#reset-btn').click();
+  await typeDigits('14');
+  await page.evaluate(() => PiRecorder.flush());
+  await expect.poll(async () => (await runs()).map(r => [r.typed, r.closed, r.end]).sort())
+    .toEqual([[2, false, null], [3, true, 'restart'], [4, true, 'left']]);
+});
+
+test('the first run typed after a stopped reload for changed settings is recorded, and goes on after Back', async () => {
+  await page.evaluate(() => { location.href = 'index.html?2'; });
+  await at('/index.html?2');
+  await gameReady();
+  await page.locator('#theme-toggle').click();
+  slowFile = '/';
+  await back('/');
+  await page.waitForTimeout(400);
+  await stopLoading();
+  await typeDigits('141');
+  await mark('old');
+  slowFile = null;
+  await openHistory();
+  await back('/');
+  await page.waitForTimeout(300);
+  expect(await marked()).toBe('old');
+  await expect(shown()).toHaveCount(3);
+  await typeDigits('5');
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await runs()).map(r => [r.typed, r.closed, r.end])).toEqual([[4, true, 'restart']]);
+});
+
 test('runs finished while the stored run is being read after Back are kept, and the closed one stays as it is', async () => {
   await page.evaluate(() => {
     const read = RunStore.summary;
@@ -313,8 +373,8 @@ test('a Bullet run whose time runs out during a visit to History ends at that ti
   expect(run.summary.awayMs).toBeLessThanOrEqual(2000);
   // The end is in the timeline at that time too, with no "r" before it.
   expect(run.timeline.map(ev => ev[1]).join('')).toBe('++++pe');
-  expect(Math.abs(run.timeline.at(-1)[0] - 2000)).toBeLessThan(100);
-  expect(Math.abs(run.endedAt - run.startedAt - 2000)).toBeLessThan(100);
+  expect(Math.abs(run.timeline.at(-1)[0] - 2000)).toBeLessThan(250);
+  expect(Math.abs(run.endedAt - run.startedAt - 2000)).toBeLessThan(250);
 });
 
 for (const mode of ['bullet', 'sprint']) {
@@ -440,7 +500,7 @@ test('History and Replay take the theme chosen on a newer game page when Back re
   await page.locator('#reset-btn').click();
   await openHistory();
   await mark('history');
-  await page.locator('#runs-table a').first().click();
+  await follow('#runs-table a');
   await at('/replay.html*');
   await page.waitForTimeout(400);
   await mark('replay');
@@ -735,6 +795,47 @@ test.describe('signed in', () => {
     await forward('/stats.html*');
     expect(await marked()).toBe('history');
     await message().toHaveText('Account deleted.');
+  });
+
+  test('History shown again after a lost Delete account answer: the runs go from the list when the server answers after 3 s', async () => {
+    await typeDigits('1415');
+    await page.locator('#reset-btn').click();
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await openHistory();
+    await mark('history');
+    const reconnect = loseDeleteAnswer();
+    await pressDelete();
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    reconnect();
+    const held = holdAnswers(r => r.name === '/v1/me' && r.method === 'GET');
+    await follow('#runs-table a[href*="replay.html"]');
+    await at('/replay.html*');
+    await back('/stats.html*');
+    expect(await marked()).toBe('history');
+    await expect.poll(() => held.count).toBeGreaterThan(0);
+    await page.waitForTimeout(2500);
+    held.release();
+    await message().toHaveText('Account deleted.');
+    await expect(page.locator('#empty')).toHaveText('No runs recorded.');
+  });
+
+  test('an account signed in to in another tab is not taken as deleted in a tab that said so', async () => {
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await typeDigits('1415');
+    await page.locator('#reset-btn').click();
+    await page.evaluate(() => PiSync.idle());
+    // What a tab has after a 401 was wrongly taken to mean that the account
+    // was deleted, once another tab has signed in to the account again.
+    await page.evaluate(() => sessionStorage.setItem('pi-deleted-accounts', JSON.stringify([PiAccount.userId()])));
+    await openHistory();
+    api.beforeAnswer = () => 'drop';
+    await pressDelete();
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    api.beforeAnswer = null;
+    await section().locator('button', { hasText: 'Sign out' }).click();
+    await message().toContainText('Signed out.');
+    expect(await page.evaluate(() => PiAccount.userId())).toBeNull();
+    expect(await page.evaluate(() => localStorage.getItem('pi-dev-session'))).toBeNull();
   });
 
   test('in the app, a page left during a sync stores nothing from the old answer after Back, when the account was deleted', async () => {

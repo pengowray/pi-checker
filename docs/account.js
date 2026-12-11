@@ -297,6 +297,7 @@
   PiAccount.onDeleted(() => {
     if (!busy) message = { text: 'Account deleted.' };
     render();
+    if (window.PiStats) PiStats.reload();
   });
   // PiSync calls this when a sync starts, when it ends, and when it has given
   // the account the runs of another account merged into it (takeMergedRuns in
