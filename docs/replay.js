@@ -660,9 +660,9 @@
   function setup(r) {
     run = r;
     def = SEQUENCES[run.seq] || null;
-    // "p" and "r" (paused or away, and back) change nothing on the display.
-    // Without them a run that was left ends at its last change.
-    tl = (Array.isArray(run.timeline) ? run.timeline : []).filter(ev => ev[1] !== 'p' && ev[1] !== 'r');
+    // Without "p" and "r" (paused or away, and back), which change nothing on
+    // the display, a run that was left ends at its last change.
+    tl = RunInfo.clockTimeline(run);
     runTimeList = runTimes();
     total = tl.length ? tl[tl.length - 1][0] : 0;
     const settings = run.settings || {};

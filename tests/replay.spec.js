@@ -128,6 +128,43 @@ test('missed, fixed and skipped digits, groups, and shortened pauses', async ({ 
   await expect(page.locator('#time-now')).toHaveText('0:21');
 });
 
+// The total agrees with the Time column in History (summary.activeMs).
+test('time when Practice was paused, and the wait before Continue in practice, are left out', async ({ page }) => {
+  await page.goto('/replay.html');
+  await page.evaluate(() => RunStore.put({
+    id: 'paused-run', v: 1, engine: 4, client: 'test', startedAt: Date.now(), endedAt: Date.now(), tz: 0,
+    seq: 'pi', seqOffset: 0, mode: 'hardcore', modes: ['hardcore', 'practice'], settings: {}, end: 'restart',
+    summary: { typed: 4, correct: 3, wrong: 1, reached: 3, bestStreak: 2, activeMs: 13000, awayMs: 2000 },
+    timeline: [
+      [0, '+', '1', 'c', 0],
+      [1000, 'p', 'away'],      // the Hardcore clock runs on
+      [3000, 'r'],
+      [4000, '+', '3', 'w', 1],
+      [4000, 'e', 'failed'],
+      [64000, 'm', 'practice'], // 1 min later
+      [65000, '-', 1],
+      [66000, '+', '4', 'c', 1],
+      [67000, 'p', 'pause'],    // 1 h
+      [3667000, 'r'],
+      [3667000, '+', '1', 'c', 2],
+      [3673000, 'e', 'restart'],
+    ],
+  }));
+  await page.goto('/replay.html?id=paused-run');
+  await expect(page.locator('#time-total')).toHaveText('0:13');
+  // 0:07.5: the digit typed after the pause is on the display.
+  await page.evaluate(() => PiReplay.seek(7500));
+  await expect(page.locator('#user-digits .digit')).toHaveText(['1', '4', '1']);
+
+  // Before engine 4 the Practice clock ran on during pauses.
+  await page.evaluate(async () => {
+    const run = (await RunStore.all())[0];
+    await RunStore.put({ ...run, id: 'old-run', engine: 3 });
+  });
+  await page.goto('/replay.html?id=old-run');
+  await expect(page.locator('#time-total')).toHaveText('1:00:13');
+});
+
 test('a missing or unknown run id shows a message and a way back', async ({ page }) => {
   await page.goto('/replay.html?id=no-such-run');
   await expect(page.locator('#missing')).toBeVisible();

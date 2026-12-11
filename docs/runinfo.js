@@ -118,8 +118,32 @@ window.RunInfo = (() => {
     return Math.max(0, (s.activeMs || 0) - (s.awayMs || 0));
   }
 
+  // The run's timeline on the game's clock: the events without "p" and "r",
+  // with the time left out that the clock didn't count, so that the last
+  // event's time agrees with activeMs (the Time column in History).
+  //   - Practice paused, or its page hidden: from "p" to the next event.
+  //     Before engine 4 the clock ran on then, so it stays in.
+  //   - After the run ended ("e"), until the user continued in practice.
+  function clockTimeline(run) {
+    const stands = (run.engine || 1) >= 4;
+    let mode = run.mode, idle = false, ended = false;
+    let before = 0, left = 0; // the previous event's time; ms left out so far
+    const out = [];
+    for (const ev of Array.isArray(run.timeline) ? run.timeline : []) {
+      const [t, kind] = ev;
+      if (ended || (stands && idle && mode === 'practice')) left += t - before;
+      before = t;
+      if (kind === 'p' || kind === 'r') { idle = kind === 'p'; continue; }
+      if (kind === 'm') mode = ev[2];
+      ended = kind === 'e';
+      if (ended) idle = false;
+      out.push([t - left, ...ev.slice(1)]);
+    }
+    return out;
+  }
+
   return {
     MODES, MODE_LABEL, END_LABEL, endText, seqName, isBytes, unit, modeName, modesOf, modesText,
-    clock, duration, num, localDate, dayKey, dateText, timeText, speed, timeSpent,
+    clock, duration, num, localDate, dayKey, dateText, timeText, speed, timeSpent, clockTimeline,
   };
 })();
