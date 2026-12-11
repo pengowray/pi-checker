@@ -124,10 +124,11 @@
   // sign-in without the player's Google account, so only Sign in with
   // Google Play Games signs in to it again; Sign in with Google finds a
   // different account (see the server's README, "Sign-in with Play Games").
-  // That button is then the filled one (PiAccount.playSignInPrimary). One
-  // exception: if the player shares their Google account at that sign-in,
-  // and that Google account already has its own Pi Checker account, the
-  // server signs in to that Pi Checker account instead.
+  // That button is then the filled one (PiAccount.playSignInPrimary). If the
+  // player shares their Google account at that sign-in, and that Google
+  // account already has its own Pi Checker account, the server moves the runs
+  // of the account with no email to that Pi Checker account and signs in to
+  // it, so the player still sees them.
   function signedOutText(user) {
     if (user.email) {
       return offersPlay()
@@ -292,15 +293,16 @@
     if (!busy) message = null;
     render();
   });
-  // PiSync calls this when a sync starts and when it ends. History reads the
-  // runs again on both (PiStats.reload does nothing when neither the user
-  // nor the runs changed since the last read, or since the read under way
-  // started): a sync that ended may have changed the runs, and one that
-  // starts may follow a sign-in that gave this device's runs to the account
-  // (finishSignIn in sync.js starts the sync after that). The Play Games
-  // sign-in at load has no act() to reload History. PiAccount.onChange is
-  // too early for this: it comes before those runs are given to the
-  // account.
+  // PiSync calls this when a sync starts, when it ends, and when it has given
+  // the account the runs of another account merged into it (takeMergedRuns in
+  // sync.js). History reads the runs again each time (PiStats.reload does
+  // nothing when neither the user nor the runs changed since the last read,
+  // or since the read under way started): a sync that ended may have changed
+  // the runs, and one that starts may follow a sign-in that gave this
+  // device's runs to the account (finishSignIn in sync.js starts the sync
+  // after that). The Play Games sign-in at load has no act() to reload
+  // History. PiAccount.onChange is too early for this: it comes before those
+  // runs are given to the account.
   PiSync.onChange(() => {
     render();
     if (window.PiStats) PiStats.reload();

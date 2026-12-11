@@ -4,8 +4,9 @@ const { test, expect } = require('@playwright/test');
 // this origin under /api and reached through the dev setup (pi-dev-api).
 // Covers the session a sync keeps when the account changes, 429 with
 // Retry-After, the three 413 limits, the server's epoch, requests that never
-// answer, and deleting the account during a sync. tests/sync.spec.js runs
-// against a real server instead.
+// answer, deleting the account during a sync, and the runs of an account the
+// server has merged into another one. tests/sync.spec.js runs against a real
+// server instead.
 
 const API = '/api';
 
@@ -20,17 +21,25 @@ function localRun(id, owner, extra = {}) {
   };
 }
 
-// A run as the server stores it, without the fields kept only on the device.
-function serverRun(id) {
-  const { owner, closed, syncedAt, ...rest } = localRun(id, null);
+// This run as the server stores it, without the fields kept only on the device.
+function asSent(run) {
+  const { owner, closed, syncedAt, syncError, syncRefusal, ...rest } = run;
   return rest;
+}
+
+// A run the server has and this device doesn't.
+function serverRun(id) {
+  return asSent(localRun(id, null));
 }
 
 // The server's state, kept in the test, and every request the page sent.
 function stubServer() {
   const s = {
     epoch: 'epoch-1',
-    users: new Map(),   // user id -> {id, email, seq, runs: Map(run id -> {seq, body})}
+    // user id -> {id, email, seq, runs: Map(run id -> {seq, body}, or {seq,
+    // deleted: true} for a deleted run), mergedFrom (unset: the answer to GET
+    // /v1/me has no such field, as from an older server)}
+    users: new Map(),
     tokens: new Map(),  // session token -> user id
     requests: [],       // {method, path, after, token, uid, body, at, answered (status)}
     hooks: [],          // async (request) => an answer {status, body, headers} to send instead, or nothing
@@ -51,6 +60,22 @@ function stubServer() {
     const u = s.user(email);
     u.seq += 1;
     u.runs.set(run.id, { seq: u.seq, body: JSON.stringify(run) });
+  };
+  s.remove = (email, id) => {
+    const u = s.user(email);
+    u.seq += 1;
+    u.runs.set(id, { seq: u.seq, deleted: true });
+  };
+  // Merges one user into another, as the server does: moves their runs, and
+  // deletes them and their sessions.
+  s.merge = (from, into) => {
+    const a = s.user(from);
+    const b = s.user(into);
+    for (const [id, r] of a.runs) if (!b.runs.has(id)) b.runs.set(id, { ...r, seq: b.seq + r.seq });
+    b.seq += a.seq;
+    b.mergedFrom = [...(b.mergedFrom || []), a.id];
+    s.users.delete(a.id);
+    for (const [t, id] of s.tokens) if (id === a.id) s.tokens.delete(t);
   };
   s.storedIds = (email) => [...s.user(email).runs.keys()].sort();
   s.puts = () => s.requests.filter(r => r.method === 'PUT').map(r => r.path.replace('/v1/runs/', ''));
@@ -78,14 +103,15 @@ async function routeServer(page, s) {
       if (out) return answer(out.status, out.body, out.headers);
     }
     if (r.method === 'POST' && path === '/v1/auth/dev') return answer(200, s.signIn(JSON.parse(r.body).email));
-    if (!r.uid) return answer(401, { error: 'Not signed in.' });
+    // The user can be gone since the request arrived, when a hook held it.
     const u = s.users.get(r.uid);
+    if (!u) return answer(401, { error: 'Not signed in.' });
     if (r.method === 'POST' && path === '/v1/auth/logout') {
       s.tokens.delete(token);
       return answer(204);
     }
     if (r.method === 'GET' && path === '/v1/me') {
-      return answer(200, { user: { id: u.id, email: u.email }, runs: u.runs.size, epoch: s.epoch });
+      return answer(200, { user: { id: u.id, email: u.email, mergedFrom: u.mergedFrom }, runs: u.runs.size, epoch: s.epoch });
     }
     if (r.method === 'DELETE' && path === '/v1/me') {
       s.users.delete(u.id);
@@ -96,6 +122,7 @@ async function routeServer(page, s) {
     if (r.method === 'PUT' && put) {
       const id = decodeURIComponent(put[1]);
       const have = u.runs.get(id);
+      if (have && have.deleted) return answer(410, { error: 'Run was deleted from your account.' });
       if (have) return have.body === r.body ? answer(200, { id }) : answer(409, { error: 'Sync conflict.' });
       u.seq += 1;
       u.runs.set(id, { seq: u.seq, body: r.body });
@@ -103,9 +130,10 @@ async function routeServer(page, s) {
     }
     if (r.method === 'GET' && path === '/v1/runs') {
       const after = Number(r.after || 0);
-      const rows = [...u.runs.values()].filter(x => x.seq > after).sort((a, b) => a.seq - b.seq);
-      const cursor = rows.length ? rows[rows.length - 1].seq : after;
-      return answer(200, { runs: rows.map(x => JSON.parse(x.body)), cursor, more: false, epoch: s.epoch });
+      const rows = [...u.runs].filter(([, x]) => x.seq > after).sort(([, a], [, b]) => a.seq - b.seq);
+      const cursor = rows.length ? rows[rows.length - 1][1].seq : after;
+      const runs = rows.map(([id, x]) => (x.deleted ? { id, deleted: true } : JSON.parse(x.body)));
+      return answer(200, { runs, cursor, more: false, epoch: s.epoch });
     }
     return answer(404, { error: 'Not found.' });
   });
@@ -602,4 +630,254 @@ test('the sync status is cleared when the account changes, and a server message 
   g.release();
   await settled(page);
   await expect(accountLine(page)).toContainText('All runs backed up.');
+});
+
+// ---- An account merged into another one ----
+
+// The answers to the PUTs the page sent, as [run id, status], in order.
+const putAnswers = s => s.requests.filter(r => r.method === 'PUT').map(r => [r.path.replace('/v1/runs/', ''), r.answered]);
+
+test('runs of an account merged into this one become this account\'s and are sent again', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const conflict = { syncError: 'Sync conflict.', syncRefusal: { status: 409, limit: null, max: null } };
+  const synced = localRun('h-1', 'user-h', { syncedAt: 1000 });
+  const unsent = localRun('h-2', 'user-h');
+  const refused = localRun('h-3', 'user-h', conflict);
+  const deleted = localRun('h-4', 'user-h', { syncedAt: 1000 });
+  const open_ = localRun('h-5', 'user-h', { closed: false, end: null });
+  const own = localRun('a-1', 'user-a', { syncedAt: 1000 });
+  s.store('a@example.com', asSent(own));
+  s.store('h@example.com', asSent(synced));
+  s.store('h@example.com', asSent(deleted));
+  s.remove('h@example.com', 'h-4');
+  s.merge('h@example.com', 'a@example.com');
+  await routeServer(page, s);
+  // This device was signed in to the other account before the merge. c-1 and
+  // c-2 belong to an account the server has not merged into this one.
+  await open(page, baseURL, {
+    runs: [synced, unsent, refused, deleted, open_, own,
+      localRun('c-1', 'user-c', conflict), localRun('c-2', 'user-c')],
+    storage: {
+      'pi-sync-cursor:user-h': '3', 'pi-sync-epoch:user-h': 'epoch-1',
+      'pi-sync-cursor:user-c': '4', 'pi-sync-epoch:user-c': 'epoch-1',
+      'pi-sync-cursor:user-a': '1', 'pi-sync-epoch:user-a': 'epoch-1',
+    },
+    session: s.signIn('a@example.com'),
+  });
+  await settled(page);
+
+  expect(putAnswers(s)).toEqual([['h-1', 200], ['h-2', 201], ['h-3', 201], ['h-4', 410]]);
+  expect(s.requests.every(r => r.uid === 'user-a')).toBe(true);
+  const got = await local(page, 'user-a');
+  expect(got.runs).toEqual([
+    { id: 'a-1', owner: 'user-a', synced: true, error: null },
+    { id: 'c-1', owner: 'user-c', synced: false, error: 'Sync conflict.' },
+    { id: 'c-2', owner: 'user-c', synced: false, error: null },
+    { id: 'h-1', owner: 'user-a', synced: true, error: null },
+    { id: 'h-2', owner: 'user-a', synced: true, error: null },
+    { id: 'h-3', owner: 'user-a', synced: true, error: null },
+    { id: 'h-5', owner: 'user-h', synced: false, error: null },
+  ]);
+  // Both the record and its summary changed, and the timeline is as it was.
+  const full = await page.evaluate(() => RunStore.get('h-3'));
+  expect(full.owner).toBe('user-a');
+  expect(full).not.toHaveProperty('syncError');
+  expect(full).not.toHaveProperty('syncRefusal');
+  expect(full.timeline).toEqual(refused.timeline);
+  // 4 runs given to this account, and 1 deleted.
+  expect(got.status).toMatchObject({ error: null, unsent: 0, refused: [], changes: 5 });
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(k => /^pi-sync-.*:user-[ch]$/.test(k)).sort()))
+    .toEqual(['pi-sync-cursor:user-c', 'pi-sync-epoch:user-c']);
+  await expect(page.locator('#runs-heading')).toHaveText('Runs (4)');
+  await expect(page.locator('#account-section .account-message')).toHaveCount(0);
+
+  // The run that was in progress ends. The recorder saves it with the owner it
+  // read when the run started.
+  await page.evaluate(r => RunStore.put(r), { ...open_, closed: true, end: 'restart' });
+  await page.evaluate(() => PiSync.syncNow());
+  await settled(page);
+  expect(putAnswers(s).slice(4)).toEqual([['h-5', 201]]);
+  expect((await local(page, 'user-a')).runs.find(r => r.id === 'h-5')).toEqual({ id: 'h-5', owner: 'user-a', synced: true, error: null });
+  await expect(page.locator('#runs-heading')).toHaveText('Runs (5)');
+
+  // The next sync has nothing to change or send.
+  await page.evaluate(() => PiSync.syncNow());
+  await settled(page);
+  expect(putAnswers(s).length).toBe(5);
+  expect((await local(page, 'user-a')).status.changes).toBe(6);
+});
+
+test('History lists the runs of a merged account before the sync has sent them', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const g = gate();
+  s.hooks.push(async r => { if (r.method === 'PUT' && g.held++ === 0) await g.opened; });
+  s.merge('h@example.com', 'a@example.com');
+  await routeServer(page, s);
+  await open(page, baseURL, { runs: ['h-1', 'h-2'].map(id => localRun(id, 'user-h')), session: s.signIn('a@example.com') });
+
+  await expect.poll(() => g.held).toBe(1);
+  await expect(page.locator('#runs-heading')).toHaveText('Runs (2)');
+  expect(await page.evaluate(() => PiSync.status.running)).toBe(true);
+  g.release();
+  await settled(page);
+  expect(putAnswers(s)).toEqual([['h-1', 201], ['h-2', 201]]);
+});
+
+test('a device signed in to the merged account is signed out, and its next sign-in sends its runs', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const h = s.signIn('h@example.com');
+  await routeServer(page, s);
+  const sent = localRun('h-1', 'user-h');
+  await open(page, baseURL, { runs: [sent], session: h });
+  await settled(page);
+  expect(s.storedIds('h@example.com')).toEqual(['h-1']);
+
+  // Another device merges the accounts. This one then ends a run, h-2, and the
+  // server ends its session at the next request.
+  s.merge('h@example.com', 'a@example.com');
+  await page.evaluate(r => RunStore.put(r), localRun('h-2', 'user-h'));
+  await page.evaluate(() => PiSync.syncNow());
+  await settled(page);
+  let got = await local(page, 'user-h');
+  expect(got.user).toBeNull();
+  expect(got.runs.map(r => [r.id, r.owner])).toEqual([['h-1', 'user-h'], ['h-2', 'user-h']]);
+
+  // A run made while signed out, then a sign-in to the account that has the
+  // runs now. The message counts only the run that belonged to no account.
+  await page.evaluate(r => RunStore.put(r), localRun('n-3', null));
+  page.once('dialog', d => d.accept('a@example.com'));
+  await page.locator('#account-section button', { hasText: 'Sign in with Google' }).click();
+  await expect(page.locator('#account-section .account-message')).toHaveText('Added 1 run from this device to your account.');
+  await expect.poll(() => page.evaluate(() => PiSync.status.lastSyncAt)).not.toBeNull();
+  await settled(page);
+  expect(putAnswers(s)).toEqual([['h-1', 201], ['h-1', 200], ['h-2', 201], ['n-3', 201]]);
+  expect(s.storedIds('a@example.com')).toEqual(['h-1', 'h-2', 'n-3']);
+  got = await local(page, 'user-a');
+  expect(got.runs.every(r => r.owner === 'user-a' && r.synced)).toBe(true);
+  expect(await page.evaluate(() => localStorage.getItem('pi-sync-cursor:user-h'))).toBeNull();
+  await expect(page.locator('#runs-heading')).toHaveText('Runs (3)');
+});
+
+for (const [name, mergedFrom] of [['no mergedFrom, as from an older server', undefined], ['an empty mergedFrom', []]]) {
+  test(`with ${name}, runs of other accounts stay as they are`, async ({ page, baseURL }) => {
+    const s = stubServer();
+    s.user('a@example.com').mergedFrom = mergedFrom;
+    await routeServer(page, s);
+    await open(page, baseURL, {
+      runs: [localRun('h-1', 'user-h'), localRun('h-2', 'user-h', { syncedAt: 1000 }), localRun('a-1', 'user-a')],
+      storage: { 'pi-sync-cursor:user-h': '3' },
+      session: s.signIn('a@example.com'),
+    });
+    await settled(page);
+    expect(putAnswers(s)).toEqual([['a-1', 201]]);
+    const got = await local(page, 'user-a');
+    expect(got.runs).toEqual([
+      { id: 'a-1', owner: 'user-a', synced: true, error: null },
+      { id: 'h-1', owner: 'user-h', synced: false, error: null },
+      { id: 'h-2', owner: 'user-h', synced: true, error: null },
+    ]);
+    expect(got.status).toMatchObject({ error: null, changes: 0 });
+    expect(await page.evaluate(() => localStorage.getItem('pi-sync-cursor:user-h'))).toBe('3');
+  });
+}
+
+test('deleting the account also deletes the runs still stored under an account merged into it', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const g = gate();
+  // The first sync after the merge is still waiting for GET /v1/me, so it has
+  // given none of these runs to the account yet. h-2 is a run in progress,
+  // which a sync leaves as it is.
+  s.hooks.push(async r => { if (r.path === '/v1/me' && r.method === 'GET' && g.held++ === 0) await g.opened; });
+  s.merge('h@example.com', 'a@example.com');
+  await routeServer(page, s);
+  await open(page, baseURL, {
+    runs: [localRun('h-1', 'user-h', { syncedAt: 1000 }), localRun('h-2', 'user-h', { closed: false, end: null }),
+      localRun('a-1', 'user-a', { syncedAt: 1000 }), localRun('c-1', 'user-c')],
+    storage: {
+      'pi-sync-cursor:user-h': '3', 'pi-sync-epoch:user-h': 'epoch-1',
+      'pi-sync-cursor:user-a': '1', 'pi-sync-epoch:user-a': 'epoch-1', 'pi-sync-cursor:user-c': '4',
+    },
+    session: s.signIn('a@example.com'),
+  });
+  await expect.poll(() => g.held).toBe(1);
+  page.once('dialog', d => d.accept());
+  await page.locator('#account-section button', { hasText: 'Delete account' }).click();
+  await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  g.release();
+  await settled(page);
+
+  expect(s.users.has('user-a')).toBe(false);
+  const got = await local(page, 'user-a');
+  expect(got.user).toBeNull();
+  expect(got.runs.map(r => r.id)).toEqual(['c-1']);
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('pi-sync-')).sort()))
+    .toEqual(['pi-sync-cursor:user-c']);
+});
+
+test('an account at its run limit after a merge: only the runs the server does not have count as not backed up', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const max = 3;
+  s.hooks.push(async r => {
+    const id = r.method === 'PUT' && r.path.replace('/v1/runs/', '');
+    const u = s.users.get(r.uid);
+    if (id && u.runs.size >= max && !u.runs.has(id)) {
+      return { status: 413, body: { error: 'Your account has reached its limit.', limit: 'runs', max } };
+    }
+    return undefined;
+  });
+  // h-1 was never sent. It is the oldest run, so it is the first one this
+  // sync sends, and the sending stops there. h-4 on the server is not the
+  // same as on this device.
+  const sent = ['h-2', 'h-3', 'h-4'].map(id => localRun(id, 'user-h', { syncedAt: 1000 }));
+  s.store('h@example.com', asSent(sent[0]));
+  s.store('h@example.com', asSent(sent[1]));
+  s.store('h@example.com', { ...asSent(sent[2]), client: 'other' });
+  s.merge('h@example.com', 'a@example.com');
+  await routeServer(page, s);
+  await open(page, baseURL, {
+    runs: [localRun('h-1', 'user-h'), ...sent],
+    // A sync that started before the merge has already downloaded past the
+    // runs the merge moved.
+    storage: { 'pi-sync-cursor:user-a': '3', 'pi-sync-epoch:user-a': 'epoch-1' },
+    session: s.signIn('a@example.com'),
+  });
+  await settled(page);
+  expect(putAnswers(s)).toEqual([['h-1', 413]]);
+  const got = await local(page, 'user-a');
+  expect(got.runs.map(r => [r.id, r.owner, r.synced])).toEqual([
+    ['h-1', 'user-a', false], ['h-2', 'user-a', true], ['h-3', 'user-a', true], ['h-4', 'user-a', false],
+  ]);
+  expect(got.status).toMatchObject({ error: null, unsent: 2, full: { limit: 'runs', max } });
+});
+
+test('a 401 in a page that still has the old session changes it to the session stored by another page', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await routeServer(page, s);
+  await open(page, baseURL, { session: s.signIn('h@example.com') });
+  await settled(page);
+
+  // In another tab, the user signs in to the account that this one is merged
+  // into. A run then ends in this page.
+  s.merge('h@example.com', 'a@example.com');
+  const session = s.signIn('a@example.com');
+  await page.evaluate(async ({ session, run }) => {
+    localStorage.setItem('pi-dev-session', JSON.stringify(session));
+    await RunStore.put(run);
+    await PiSync.syncNow();
+  }, { session, run: localRun('h-1', 'user-h') });
+  await settled(page);
+
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('pi-dev-session')).token)).toBe(session.token);
+  const got = await local(page, 'user-a');
+  expect(got.user).toBe('user-a');
+  expect(got.runs).toEqual([{ id: 'h-1', owner: 'user-a', synced: true, error: null }]);
+  expect(s.storedIds('a@example.com')).toEqual(['h-1']);
+  await expect(page.locator('#account-section')).toContainText('a@example.com');
+
+  // The server ends the new session too: now the page signs out.
+  s.tokens.clear();
+  await page.evaluate(() => PiSync.syncNow());
+  await settled(page);
+  expect((await local(page, 'user-a')).user).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('pi-dev-session'))).toBeNull();
 });

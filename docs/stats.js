@@ -135,8 +135,9 @@
     return (window.PiAccount && PiAccount.userId()) || null;
   }
 
-  // Who the runs were last read for, and how many runs sync had added or
-  // removed on this device by then (see reload). loadingFor is the same for
+  // Who the runs were last read for, and how many runs sync had added to this
+  // device, removed from it or given to the signed-in user by then
+  // (PiSync.status.changes; see reload). loadingFor is the same for
   // the read under way, and loading its promise.
   let loadedFor = null;
   let loadingFor = null;
@@ -187,8 +188,9 @@
 
   // The page calls this once at load, and account.js calls it when a sync
   // starts or ends and after every account action. The runs are read again
-  // only when the signed-in user changed or a sync added or removed runs on
-  // this device, since the last read or since the read under way started.
+  // only when the signed-in user changed, or a sync added runs to this device,
+  // removed runs from it or gave the user runs that were on it, since the last
+  // read or since the read under way started.
   // During a read for the same user and runs, this returns that read.
   function reload() {
     const key = loadKey();

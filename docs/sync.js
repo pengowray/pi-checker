@@ -8,7 +8,10 @@
 //   Sign in with Google Play Games button (signInPlay).
 // PiSync: sends this user's finished runs to the server and fetches the runs
 //   made on their other devices. Runs are stored on the server once and never
-//   changed there (see the server API in pi-checker-android/DESIGN.md).
+//   changed there (see the server API in pi-checker-android/DESIGN.md). When
+//   the server has merged another account into this user's, the runs on this
+//   device that belong to the other account become this user's (see
+//   takeMergedRuns).
 //
 // For testing in a browser against a local server started with DEV_AUTH=1:
 //   localStorage.setItem('pi-dev-api', 'http://127.0.0.1:8788')
@@ -98,17 +101,38 @@ window.PiAccount = (() => {
     return canSignInPlay() && signedOutValue() !== '1';
   }
 
-  async function loadSession() {
+  // The session stored on this device, which every page shares, or null.
+  async function storedSession() {
     try {
-      if (devApi()) {
-        session = JSON.parse(localStorage.getItem(DEV_SESSION_KEY) || 'null');
-      } else if (PiNative.available) {
-        session = await PiNative.call('session');
-      }
-    } catch (e) {
-      session = null;
-    }
+      if (devApi()) return JSON.parse(localStorage.getItem(DEV_SESSION_KEY) || 'null');
+      if (PiNative.available) return (await PiNative.call('session')) || null;
+    } catch (e) { /* can't be read: the same as signed out */ }
+    return null;
+  }
+
+  async function loadSession() {
+    session = await storedSession();
     return session;
+  }
+
+  // The server answered 401 to the session with this token: it has expired,
+  // or was ended elsewhere. The runs stay on this device.
+  async function sessionRefused(token) {
+    // A 401 for a session that this page has since replaced changes nothing.
+    const replaced = () => !session || session.token !== token;
+    if (replaced()) return;
+    const stored = await storedSession();
+    if (replaced()) return;
+    if (stored && stored.token !== token) {
+      // Another page signed in after this one read its session (a second tab,
+      // or the page after this one when Back returns here). This page now uses
+      // that session.
+      session = stored;
+      listeners.forEach(fn => fn(session));
+      if (window.PiSync) PiSync.syncNow();
+    } else {
+      await saveSession(null);
+    }
   }
 
   async function saveSession(s) {
@@ -195,12 +219,7 @@ window.PiAccount = (() => {
 
     let data = null;
     if (text) { try { data = JSON.parse(text); } catch (e) { data = text; } }
-    if (res.status === 401 && sent && session && session.token === sent.token) {
-      // The server no longer knows this session (expired or signed out
-      // elsewhere). The runs stay on this device. A 401 for a session that
-      // has since been replaced leaves the new one alone.
-      await saveSession(null);
-    }
+    if (res.status === 401 && sent) await sessionRefused(sent.token);
     if (!res.ok) {
       const msg = (data && data.error) || `${res.status} ${res.statusText}`;
       throw Object.assign(new Error(msg), {
@@ -332,9 +351,17 @@ window.PiAccount = (() => {
   }
 
   // Deletes the account and every run saved to it, on the server and here.
+  // That includes runs on this device still stored under an account that was
+  // merged into this one: a run in progress, or all of them when no sync has
+  // run since the merge (see takeMergedRuns in PiSync). The server forgets
+  // the ids of the merged accounts when it deletes this one, so they are read
+  // before that. Both requests send the same session, so the account deleted
+  // is the one that was signed in when the user pressed the button.
   async function deleteAccount() {
-    const uid = userId();
-    await api('DELETE', '/v1/me');
+    const s = session;
+    const { data: me } = await api('GET', '/v1/me', undefined, { session: s });
+    const mergedFrom = (me && me.user && me.user.mergedFrom) || [];
+    await api('DELETE', '/v1/me', undefined, { session: s });
     setSignedOutHere('1');
     if (PiNative.available) PiNative.call('signOut').catch(() => {});
     // Signing out stops a running sync (PiSync stops when the session
@@ -342,11 +369,12 @@ window.PiAccount = (() => {
     // runs or cursor back after they are deleted below.
     await saveSession(null);
     if (window.PiSync) await PiSync.idle();
-    if (window.RunStore && uid) {
+    const ids = new Set([s.user.id, ...mergedFrom]);
+    if (window.RunStore) {
       const runs = await RunStore.summaries();
-      for (const r of runs) if (r.owner === uid) await RunStore.delete(r.id);
+      for (const r of runs) if (ids.has(r.owner)) await RunStore.delete(r.id);
     }
-    if (window.PiSync && uid) PiSync.forget(uid);
+    if (window.PiSync) ids.forEach(PiSync.forget);
   }
 
   function userId() { return session && session.user ? session.user.id : null; }
@@ -390,8 +418,9 @@ window.PiSync = (() => {
   //     when the server didn't say). The runs stay unsent and go in a later
   //     sync.
   //   running: a sync is under way.
-  //   changes: runs that sync has added to or removed from this device since
-  //     the page opened. The History page reads its runs again when this grows.
+  //   changes: runs that sync has added to this device, removed from it, or
+  //     given to the signed-in user since the page opened. The History page
+  //     reads its runs again when this grows.
   const status = { lastSyncAt: null, error: null, unsent: 0, refused: [], full: null, running: false, changes: 0 };
   let statusFor = null;   // the user id that status describes
   const listeners = new Set();
@@ -502,6 +531,50 @@ window.PiSync = (() => {
     return claimed;
   }
 
+  // Gives this user the finished runs on this device that belong to a user
+  // the server has merged into this one. A player who signs in with Google
+  // Play Games without sharing their Google account gets an account with no
+  // email. If they share it at a later sign-in, and that Google account has
+  // its own Pi Checker account, the server moves the runs of the first
+  // account to the second and deletes the first.
+  // mergedFrom: the deleted users' ids, from GET /v1/me. The server lists them
+  // in every answer. An older server's answer has no such field.
+  // The runs are marked unsent, so this sync sends each of them again. The
+  // server answers 200 for a run it moved, 201 for a run this device had not
+  // sent before the merge, and 410 for a run that was deleted. The cursor is
+  // removed too when this device had sent any of them: if the account is at
+  // its run limit, the sending stops at the first new run, and the download
+  // then finds which of the others the server has (see confirmSent).
+  // Every sync does this, not only the first one after the merge: the
+  // recorder saves a run that was under way with the owner it read when the
+  // run started (see claimClosed), so such a run can appear later.
+  async function takeMergedRuns(ctx, mergedFrom) {
+    if (!Array.isArray(mergedFrom) || !mergedFrom.length) return;
+    const merged = new Set(mergedFrom);
+    const isMerged = r => r.closed && merged.has(r.owner);
+    const runs = (await RunStore.summaries()).filter(isMerged);
+    if (runs.length) {
+      check(ctx);
+      if (runs.some(r => r.syncedAt)) localStorage.removeItem(cursorKey(ctx.uid));
+      const taken = await RunStore.update(r => {
+        if (!isMerged(r)) return undefined;
+        const s = PiAccount.session();
+        if (!s || s.token !== ctx.session.token) return undefined;
+        r.owner = ctx.uid;
+        r.syncedAt = null;
+        delete r.syncError;
+        delete r.syncRefusal;
+        return r;
+      });
+      if (taken) {
+        status.changes += taken;
+        // History shows the runs now, before this sync has sent them all.
+        notify();
+      }
+    }
+    mergedFrom.forEach(forget);
+  }
+
   // Sends this user's unsent finished runs. Resolves with null, or with the
   // server's error that stopped the sending (a 429 after the retries, or a
   // server error); the download still runs after that.
@@ -547,6 +620,20 @@ window.PiSync = (() => {
     return null;
   }
 
+  // Marks a run on this device as sent, when a download shows that the server
+  // has it with the same contents. The sending does this for each run it
+  // sends. This is for the runs after the one where the sending stopped: in an
+  // account at its run limit, they would otherwise count as not backed up. A
+  // run whose contents differ stays unsent, for the server to refuse.
+  async function confirmSent(ctx, id, sent) {
+    const r = await RunStore.get(id);
+    if (!r || r.owner !== ctx.uid || !r.closed || r.syncedAt || r.syncError) return;
+    if (JSON.stringify(serverRecord(r)) !== JSON.stringify(sent)) return;
+    check(ctx);
+    r.syncedAt = Date.now();
+    await RunStore.put(r);
+  }
+
   // Fetches the runs stored since this user's cursor. Resolves with true when
   // the server's epoch changed (see useEpoch), before storing anything.
   async function download(ctx) {
@@ -568,6 +655,8 @@ window.PiSync = (() => {
         if (!local) {
           await RunStore.put({ ...r, owner: uid, closed: true, syncedAt: Date.now() });
           status.changes += 1;
+        } else if (local.owner === uid && local.closed && !local.syncedAt && !local.syncError) {
+          await confirmSent(ctx, r.id, r);
         }
       }
       if (data.cursor != null) {
@@ -608,6 +697,7 @@ window.PiSync = (() => {
     try {
       const { data: me } = await call(ctx, 'GET', '/v1/me');
       await useEpoch(ctx, me && me.epoch);
+      await takeMergedRuns(ctx, me && me.user && me.user.mergedFrom);
       for (let pass = 1; ; pass++) {
         ctx.full = null;
         error = await upload(ctx);
@@ -653,7 +743,8 @@ window.PiSync = (() => {
     while (running) await running.catch(() => {});
   }
 
-  // Forgets what this device stored for syncing a deleted account.
+  // Forgets what this device stored for syncing an account that was deleted,
+  // or merged into another one.
   function forget(uid) {
     try {
       localStorage.removeItem(cursorKey(uid));

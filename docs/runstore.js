@@ -10,7 +10,9 @@
 //
 // A stored run is the record described in pi-checker-android/DESIGN.md plus
 // fields only this device keeps:
-//   owner     the signed-in user's id when the run was made or claimed, or null
+//   owner     the signed-in user's id when the run was made or claimed, or
+//             null. When the server merges that user into another one, sync
+//             changes it to the other user's id (takeMergedRuns in sync.js).
 //   closed    true once the run can no longer change (cleared, or left)
 //   savedAt   wall clock ms of the last write
 //   syncedAt  wall clock ms the server confirmed it, or null
