@@ -15,26 +15,26 @@
   const sequenceOf = url => decodeURIComponent(url.hash.slice(1)) || 'pi';
 
   // How many steps back the nearest page like `link` is, or 0 when there is
-  // none. A link with a sequence (History's link to the game) matches only a
-  // page on that sequence.
-  function stepsBack(link) {
+  // none. With `sameSequence`, only a page on the link's sequence counts.
+  function stepsBack(link, sameSequence) {
     if (!window.navigation || !navigation.currentEntry) return 0;
     const now = navigation.currentEntry.index;
     const entries = navigation.entries();
     for (let i = now - 1; i >= 0; i--) {
       const url = entries[i].url && new URL(entries[i].url);
       if (!url || pageOf(url) !== pageOf(link)) continue;
-      return !link.hash || sequenceOf(url) === sequenceOf(link) ? now - i : 0;
+      return !sameSequence || sequenceOf(url) === sequenceOf(link) ? now - i : 0;
     }
     return 0;
   }
 
   // On the document, so it runs after History's own listener on its link
-  // (stats.js), which puts the sequence into the link.
+  // (stats.js), which puts the sequence into the link, and sets
+  // data-same-sequence when the user chose that sequence on History.
   document.addEventListener('click', (e) => {
     const a = e.target.closest('a.back-link');
     if (!a || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    const steps = stepsBack(new URL(a.href));
+    const steps = stepsBack(new URL(a.href), a.hasAttribute('data-same-sequence'));
     if (!steps) return;
     e.preventDefault();
     history.go(-steps);

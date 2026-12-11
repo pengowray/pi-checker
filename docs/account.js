@@ -266,7 +266,7 @@
         PiSync.syncNow();
       });
       const out = el('button', { type: 'button', className: 'link-btn', textContent: 'Sign out', disabled: busy });
-      out.addEventListener('click', () => act('sign out', async () => { await PiAccount.signOut(); return signedOutText(user); }));
+      out.addEventListener('click', () => act('sign out', async () => ((await PiAccount.signOut()).deleted ? 'Account deleted.' : signedOutText(user))));
       const del = el('button', { type: 'button', className: 'link-btn danger', textContent: 'Delete account…', disabled: busy });
       del.addEventListener('click', () => {
         const which = user.email ? `account ${user.email}` : 'your Pi Checker account';

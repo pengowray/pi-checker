@@ -963,6 +963,101 @@ test('Delete account: a sync\'s answer that arrives before the deletion does not
   expect(await leftover(page)).toEqual(DELETED);
 });
 
+test('Delete account: a sync\'s answer from before the deletion that arrives after it failed does not save the runs', async ({ page, baseURL }) => {
+  const s = stubServer();
+  loseDeleteAnswer(s);
+  await openToDelete(page, baseURL, s);
+  // The server answers the sync's GET /v1/runs before DELETE, but the answer
+  // takes longer to arrive. Nothing after DELETE gets through.
+  const g = gate();
+  let offline = false;
+  s.hooks.unshift(async (r) => {
+    if (r.path === '/v1/runs' && g.held++ === 0) {
+      await g.opened;
+      return { status: 200, body: { runs: [], cursor: 1, more: false, epoch: s.epoch } };
+    }
+    if (r.method === 'DELETE') offline = true;
+    else if (offline) return { drop: true };
+    return undefined;
+  });
+  await page.evaluate(() => { PiSync.syncNow(); });
+  await expect.poll(() => g.held).toBe(1);
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+  g.release();
+  await settled(page);
+  offline = false;
+  await page.evaluate(() => PiSync.syncNow());
+  await expect.poll(() => leftover(page)).toEqual(DELETED);
+});
+
+test('Delete account: a sync learns that the account is deleted before DELETE fails; the message says it is deleted', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const g = gate();
+  const gDelete = gate();
+  await openToDelete(page, baseURL, s);
+  s.hooks.unshift(async (r) => {
+    if (r.path === '/v1/runs' && g.held++ === 0) await g.opened; // then 401, as the account is gone
+    if (r.method !== 'DELETE') return undefined;
+    s.users.delete(r.uid);
+    gDelete.held += 1;
+    await gDelete.opened;
+    return { drop: true };
+  });
+  await page.evaluate(() => { PiSync.syncNow(); });
+  await expect.poll(() => g.held).toBe(1);
+  await pressDelete(page);
+  await expect.poll(() => gDelete.held).toBe(1);
+  g.release();
+  await expect.poll(() => leftover(page)).toEqual(DELETED);
+  gDelete.release();
+  await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  expect(await leftover(page)).toEqual(DELETED);
+});
+
+test('Delete account: the answer is lost, then Sign out: the message says that the account is deleted', async ({ page, baseURL }) => {
+  const s = stubServer();
+  loseDeleteAnswer(s);
+  await openToDelete(page, baseURL, s);
+  let offline = false;
+  s.hooks.unshift((r) => { if (r.method === 'DELETE') offline = true; else if (offline) return { drop: true }; });
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+  s.hooks.shift();
+  await page.locator('#account-section button', { hasText: 'Sign out' }).click();
+  await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  expect(await leftover(page)).toEqual(DELETED);
+});
+
+test('Delete account, confirmed while a run is in progress in the game: the run goes on as a run of no account', async ({ page, baseURL }) => {
+  const s = stubServer();
+  loseDeleteAnswer(s);
+  await openToDelete(page, baseURL, s);
+  let offline = false;
+  const g = gate();
+  s.hooks.unshift(async (r) => {
+    if (r.method === 'DELETE') offline = true;
+    else if (offline) return { drop: true };
+    if (r.path === '/v1/me' && r.method === 'GET' && offline === null) { g.held += 1; await g.opened; }
+    return undefined;
+  });
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+  offline = null;
+  await page.goto('/index.html');
+  await page.evaluate(() => PiRecorder.ready);
+  await expect.poll(() => g.held).toBeGreaterThan(0);
+  for (const d of '1415') await page.keyboard.press(d);
+  await page.evaluate(() => PiRecorder.flush());
+  expect((await leftover(page)).runs.length).toBe(4);
+  g.release();
+  await expect.poll(async () => (await leftover(page)).runs).toEqual(['c-1']);
+  await page.keyboard.press('9');
+  await page.locator('#reset-btn').click();
+  await expect.poll(() => page.evaluate(async () => (await RunStore.summaries()).filter(r => r.id !== 'c-1')
+    .map(r => [r.summary.typed, r.owner, r.closed]))).toEqual([[5, null, true]]);
+});
+
 test('Delete account with no connection, then Sign out: the runs stay', async ({ page, baseURL }) => {
   const s = stubServer();
   await openToDelete(page, baseURL, s);

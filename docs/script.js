@@ -133,6 +133,7 @@ const state = {
   bulletGameOver: false,
   bulletEndReason: null, // 'timeout' (budget hit 0) or 'stopped' (user-pressed Stop)
   bulletFrozenAt: 0, // elapsed seconds at game over
+  bulletBankChangedAt: 0, // elapsed seconds at the last bonus, penalty or refund
   // Pi positions that have ever received a penalty in this run. Persists
   // across backspace+retype so the same position can't be penalised more
   // than once, even if the user erases the wrong digit and types another
@@ -1018,6 +1019,7 @@ function clearSession() {
   state.bulletGameOver = false;
   state.bulletEndReason = null;
   state.bulletFrozenAt = 0;
+  state.bulletBankChangedAt = 0;
   state.bulletPenalizedPositions.clear();
   state.bulletMaxScoredPos = -1;
   state.undoStack.length = 0;
@@ -1308,6 +1310,7 @@ function endHardcore() {
 function applyBulletScoring() {
   if (state.mode !== 'bullet') return;
   if (state.bulletGameOver) return;
+  const bankBefore = state.bulletBudget;
   for (const e of state.entries) {
     if (!e.checked) continue;
     if (e.skipped || e.corrected) continue;
@@ -1346,6 +1349,7 @@ function applyBulletScoring() {
       }
     }
   }
+  if (state.bulletBudget !== bankBefore) state.bulletBankChangedAt = runElapsedSeconds();
 }
 
 // Float a "+5" / "−30" indicator near the active bullet timer for ~1s.
@@ -1383,8 +1387,12 @@ function endBullet(reason = 'timeout') {
   if (state.mode !== 'bullet' || state.bulletGameOver) return;
   state.bulletGameOver = true;
   state.bulletEndReason = reason;
-  state.bulletFrozenAt = state.startTime === null ? 0
-    : (performance.now() - state.startTime) / 1000;
+  const elapsed = state.startTime === null ? 0 : (performance.now() - state.startTime) / 1000;
+  // Out of time: the clock stops when the bank ran out, or at the penalty
+  // that emptied it. That can be long before now, because no timer runs in a
+  // page kept for Back, or while the device sleeps.
+  state.bulletFrozenAt = reason === 'timeout'
+    ? Math.min(elapsed, Math.max(state.bulletBudget, state.bulletBankChangedAt)) : elapsed;
   if (state.autoCheckTimer) {
     clearTimeout(state.autoCheckTimer);
     state.autoCheckTimer = null;
@@ -3249,10 +3257,16 @@ stopBtn.addEventListener('click', () => {
 continueBtn.addEventListener('click', () => continueInPractice());
 
 // The History link opens the History page on the sequence being played,
-// after the run in progress is written to the store.
+// after the run in progress is written to the store. The second click of a
+// double-click is ignored: it could open History twice, or open it again when
+// Back returns to this page.
+let historyClickAt = -Infinity;
+window.addEventListener('pagehide', () => { historyClickAt = -Infinity; });
 document.getElementById('history-link').addEventListener('click', (e) => {
   const href = 'stats.html#' + encodeURIComponent(state.sequenceId);
   e.preventDefault();
+  if (performance.now() - historyClickAt < 1000) return;
+  historyClickAt = performance.now();
   const flushed = window.PiRecorder ? PiRecorder.flush() : Promise.resolve();
   // A storage problem can't keep the page from changing: History opens after
   // at most a second.

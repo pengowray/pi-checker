@@ -15,36 +15,64 @@ const TYPES = {
 };
 
 let browser, server, origin;
-let users; // session token -> user, or null once deleted
+let slowFile; // a file the server takes 1.5 s to send
+let api; // the stub of pi-checker-server, new for each test
 
-function api(req, res, name) {
-  const token = (req.headers.authorization || '').replace('Bearer ', '');
-  const answer = (status, body) => {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(body ? JSON.stringify(body) : '');
+// Accounts by email. Holds the contents of the runs it got, and answers 409
+// to a run whose contents changed, as the server does.
+function stubApi() {
+  const s = {
+    users: new Map(),  // id -> {id, email, runs: Map(id -> body)}
+    tokens: new Map(), // session token -> user id
+    puts: [],          // the run ids sent
+    // Called with each request before its answer is sent (the account is
+    // already changed then); returning 'drop' loses the answer.
+    beforeAnswer: null,
   };
-  let body = '';
-  req.on('data', d => { body += d; }).on('end', () => {
+  let signIns = 0;
+  function answerTo(method, name, token, body) {
     if (name === '/api/v1/auth/dev') {
-      const user = { id: 'user-' + users.size, email: JSON.parse(body).email };
-      users.set('token-' + users.size, user);
-      return answer(200, { token: 'token-' + (users.size - 1), expiresAt: Date.now() + 86400000, user });
+      const { email } = JSON.parse(body);
+      const id = 'user-' + email[0];
+      if (!s.users.has(id)) s.users.set(id, { id, email, runs: new Map() });
+      const session = { token: `token-${++signIns}`, expiresAt: Date.now() + 86400000, user: { id, email } };
+      s.tokens.set(session.token, id);
+      return [200, session];
     }
-    const user = users.get(token);
-    if (!user) return answer(401, { error: 'Not signed in.' });
-    if (name === '/api/v1/me' && req.method === 'DELETE') { users.set(token, null); return answer(204); }
-    if (name === '/api/v1/me') return answer(200, { user, runs: 0, epoch: 'e' });
-    if (name === '/api/v1/runs') return answer(200, { runs: [], cursor: 0, more: false, epoch: 'e' });
-    return answer(201, {});
-  });
+    const user = s.users.get(s.tokens.get(token));
+    if (!user) return [401, { error: 'Not signed in.' }];
+    if (name === '/api/v1/auth/logout') { s.tokens.delete(token); return [204]; }
+    if (name === '/api/v1/me' && method === 'DELETE') { s.users.delete(user.id); return [204]; }
+    if (name === '/api/v1/me') return [200, { user: { id: user.id, email: user.email }, runs: user.runs.size, epoch: 'e' }];
+    const ids = [...user.runs.keys()];
+    if (name === '/api/v1/runs') return [200, { runs: ids.map(id => JSON.parse(user.runs.get(id))), cursor: ids.length, more: false, epoch: 'e' }];
+    const id = name.split('/').pop();
+    s.puts.push(id);
+    if (user.runs.has(id)) return user.runs.get(id) === body ? [200, {}] : [409, { error: 'a run with this id and different contents is already stored' }];
+    user.runs.set(id, body);
+    return [201, {}];
+  }
+  s.handle = (req, res, name) => {
+    let body = '';
+    req.on('data', d => { body += d; }).on('end', async () => {
+      const [status, out] = answerTo(req.method, name, (req.headers.authorization || '').replace('Bearer ', ''), body);
+      const from = new URL(req.headers.referer || 'http://x/').pathname;
+      const fate = s.beforeAnswer && await s.beforeAnswer({ method: req.method, name: name.slice(4), from });
+      if (fate === 'drop') { req.socket.destroy(); return; }
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(out ? JSON.stringify(out) : '');
+    });
+  };
+  return s;
 }
 
 test.beforeAll(async ({ playwright }) => {
   server = http.createServer((req, res) => {
     const name = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    if (name.startsWith('/api/')) return api(req, res, name);
+    if (name.startsWith('/api/')) return api.handle(req, res, name);
     const file = path.join(DOCS, name === '/' ? 'index.html' : path.normalize(name));
-    return fs.readFile(file, (err, data) => {
+    return fs.readFile(file, async (err, data) => {
+      if (name === slowFile) await new Promise(done => setTimeout(done, 1500));
       if (err) { res.writeHead(404); res.end(); return; }
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'max-age=600' });
       res.end(data);
@@ -61,7 +89,8 @@ test.afterAll(async () => {
 
 let page;
 test.beforeEach(async () => {
-  users = new Map();
+  api = stubApi();
+  slowFile = null;
   page = await browser.newPage();
   await page.goto(origin + '/');
   await gameReady();
@@ -77,6 +106,7 @@ async function typeDigits(digits) {
 const shown = () => page.locator('#user-digits .digit');
 const runs = () => page.evaluate(async () => (await RunStore.summaries())
   .map(r => ({ typed: r.summary.typed, closed: r.closed, end: r.end, owner: r.owner })));
+const timeline = () => page.evaluate(async () => (await RunStore.all())[0].timeline);
 // Marks the page now open, to tell later whether it is the same one.
 const mark = name => page.evaluate((n) => { window.marked = n; }, name);
 const marked = () => page.evaluate(() => window.marked || null);
@@ -89,6 +119,19 @@ async function at(url) {
 async function back(url) {
   await page.evaluate(() => { setTimeout(() => history.back()); });
   await at(url);
+}
+async function forward(url) {
+  await page.evaluate(() => { setTimeout(() => history.forward()); });
+  await at(url);
+}
+// Another mode, as the settings choose it. Bullet gets `bank` seconds and no
+// bonus, so that its time can run out during a test.
+async function setMode(mode, bank) {
+  await page.evaluate(([mode, bank]) => {
+    document.querySelector(`input[name="mode"][value="${mode}"]`).closest('label').click();
+    if (bank) { state.bulletStartSeconds = state.bulletBudget = bank; state.bulletBonusSeconds = 0; }
+  }, [mode, bank]);
+  expect(await page.evaluate(() => state.mode)).toBe(mode);
 }
 async function openHistory() {
   await page.locator('#history-link').click();
@@ -208,6 +251,168 @@ test('settings changed on a newer game page are used after Back', async () => {
   await expect.poll(theme).toBe(after);
 });
 
+test('a Bullet run whose time runs out during a visit to History ends at that time', async () => {
+  await setMode('bullet', 2);
+  await typeDigits('1415');
+  await mark('game');
+  await openHistory();
+  await page.waitForTimeout(3000);
+  await back('/');
+  expect(await marked()).toBe('game');
+  await expect.poll(runs).toEqual([{ typed: 4, closed: false, end: 'timeout', owner: null }]);
+  const run = await page.evaluate(async () => (await RunStore.all())[0]);
+  expect(run.summary.activeMs).toBe(2000);
+  expect(run.summary.awayMs).toBeGreaterThan(1000);
+  expect(run.summary.awayMs).toBeLessThanOrEqual(2000);
+  // The end is in the timeline at that time too, with no "r" before it.
+  expect(run.timeline.map(ev => ev[1]).join('')).toBe('++++pe');
+  expect(Math.abs(run.timeline.at(-1)[0] - 2000)).toBeLessThan(100);
+  expect(Math.abs(run.endedAt - run.startedAt - 2000)).toBeLessThan(100);
+});
+
+for (const mode of ['bullet', 'sprint']) {
+  test(`a ${mode} run that a newer game page closed stays as it was stored when its time was up on Back`, async () => {
+    await setMode(mode, mode === 'bullet' && 3);
+    await typeDigits('1415');
+    // The sprint has 3 s left.
+    if (mode === 'sprint') await page.evaluate(() => { state.startTime -= (SPRINT_LIMIT_SECONDS - 3) * 1000; });
+    await openHistory();
+    await page.evaluate(() => { location.href = 'index.html'; });
+    await at('/index.html');
+    await gameReady();
+    const stored = () => page.evaluate(() => RunStore.all());
+    const left = await stored();
+    expect(left).toMatchObject([{ closed: true, end: 'left' }]);
+    await page.waitForTimeout(2500);
+    await back('/stats.html*');
+    await back('/');
+    await expect(shown()).toHaveCount(0);
+    await gameReady();
+    expect(await stored()).toEqual(left);
+  });
+}
+
+test('Restart straight after Back does not write a run that a newer game page closed', async () => {
+  await typeDigits('1415');
+  await mark('game');
+  // Pressed before the page has compared its run with the stored one.
+  await page.evaluate(() => {
+    window.addEventListener('pageshow', () => document.getElementById('reset-btn').click());
+  });
+  await openHistory();
+  await page.evaluate(() => { location.href = 'index.html'; });
+  await at('/index.html');
+  await gameReady();
+  const left = await page.evaluate(() => RunStore.all());
+  await back('/stats.html*');
+  await back('/');
+  await page.waitForTimeout(500);
+  expect(await marked()).toBe('game');
+  await expect(shown()).toHaveCount(0);
+  expect(await page.evaluate(() => RunStore.all())).toEqual(left);
+  // The page goes on as usual.
+  await typeDigits('14');
+  await page.evaluate(() => PiRecorder.flush());
+  expect((await runs()).map(r => [r.typed, r.closed]).sort()).toEqual([[2, false], [4, true]]);
+});
+
+test('Back to a page that loads itself again leaves the run of a newer game page open for Forward', async () => {
+  await typeDigits('14');
+  await openHistory();
+  await page.evaluate(() => { location.href = 'index.html#e'; });
+  await at('/index.html#e');
+  await gameReady();
+  await typeDigits('7182');
+  await mark('newer');
+  await page.evaluate(() => PiRecorder.flush());
+  await back('/stats.html*');
+  await back('/');
+  await expect(shown()).toHaveCount(0);
+  await gameReady();
+  await page.waitForTimeout(300);
+  await forward('/stats.html*');
+  await forward('/index.html#e');
+  expect(await marked()).toBe('newer');
+  await typeDigits('8');
+  await expect(shown()).toHaveText(['7', '1', '8', '2', '8']);
+  // The next game page closes the runs left open.
+  await page.goto(origin + '/index.html?next');
+  await gameReady();
+  expect((await runs()).map(r => r.closed)).toEqual([true, true]);
+});
+
+test('History\'s link returns to a game page whose sequence has no runs, when no other was chosen', async () => {
+  await typeDigits('1415');
+  await page.locator('#reset-btn').click();
+  await expect.poll(runs).toMatchObject([{ closed: true }]);
+  await page.evaluate(() => { changeSequence('e'); });
+  await at('/#e');
+  await mark('game on e');
+  await openHistory();
+  await expect(page.locator('#seq-filter')).toHaveValue('pi');
+  await page.locator('.back-link').click();
+  await at('/#e');
+  expect(await marked()).toBe('game on e');
+});
+
+test('a double-click on the History link opens History once', async () => {
+  await typeDigits('14');
+  await mark('game');
+  // The last click comes just after the page has started to change.
+  await page.evaluate(() => {
+    window.opened = 0;
+    navigation.addEventListener('navigate', () => { window.opened += 1; });
+    const link = document.getElementById('history-link');
+    link.click();
+    link.click();
+    PiRecorder.flush().then(() => link.click());
+  });
+  await at('/stats.html*');
+  await page.waitForTimeout(600);
+  await back('/');
+  await page.waitForTimeout(600);
+  expect(new URL(page.url()).pathname).toBe('/');
+  expect(await marked()).toBe('game');
+  expect(await page.evaluate(() => window.opened)).toBe(1);
+});
+
+test('History\'s link goes back to the game while the page is still loading', async () => {
+  await typeDigits('1415');
+  await mark('game');
+  slowFile = '/vendor/echarts-6.1.0.min.js';
+  await page.locator('#history-link').click();
+  await at('/stats.html*');
+  await page.locator('.back-link').click();
+  await at('/');
+  expect(await marked()).toBe('game');
+  await expect(shown()).toHaveText(['1', '4', '1', '5']);
+});
+
+test('History and Replay take the theme chosen on a newer game page when Back returns to them', async () => {
+  await typeDigits('1415');
+  await page.locator('#reset-btn').click();
+  await openHistory();
+  await mark('history');
+  await page.locator('#runs-table a').first().click();
+  await at('/replay.html*');
+  await page.waitForTimeout(400);
+  await mark('replay');
+  await page.evaluate(() => { location.href = 'index.html?2'; });
+  await at('/index.html?2');
+  await gameReady();
+  const theme = () => page.locator('html').getAttribute('data-theme');
+  const before = await theme();
+  await page.locator('#theme-toggle').click();
+  const after = await theme();
+  expect(after).not.toBe(before);
+  await back('/replay.html*');
+  expect(await marked()).toBe('replay');
+  expect(await theme()).toBe(after);
+  await back('/stats.html*');
+  expect(await marked()).toBe('history');
+  expect(await theme()).toBe(after);
+});
+
 test.describe('signed in', () => {
   const section = () => page.locator('#account-section');
 
@@ -229,11 +434,11 @@ test.describe('signed in', () => {
     await signIn('a@example.com');
     await back('/');
     await expect(shown()).toHaveCount(4);
-    await expect.poll(() => page.evaluate(() => PiAccount.userId())).toBe('user-0');
+    await expect.poll(() => page.evaluate(() => PiAccount.userId())).toBe('user-a');
     await page.locator('#reset-btn').click();
     await typeDigits('14');
     await page.locator('#reset-btn').click();
-    await expect.poll(async () => (await runs()).map(r => [r.typed, r.owner]).sort()).toEqual([[2, 'user-0'], [4, 'user-0']]);
+    await expect.poll(async () => (await runs()).map(r => [r.typed, r.owner]).sort()).toEqual([[2, 'user-a'], [4, 'user-a']]);
   });
 
   test('deleting the account on History, then Back: the run in progress is gone, and the next one belongs to no account', async () => {
@@ -263,6 +468,179 @@ test.describe('signed in', () => {
     await page.locator('#reset-btn').click();
     await typeDigits('14');
     await page.locator('#reset-btn').click();
-    await expect.poll(async () => (await runs()).map(r => [r.typed, r.owner]).sort()).toEqual([[2, null], [4, 'user-0']]);
+    await expect.poll(async () => (await runs()).map(r => [r.typed, r.owner]).sort()).toEqual([[2, null], [4, 'user-a']]);
+  });
+
+  async function signOut() {
+    await section().locator('button', { hasText: 'Sign out' }).click();
+    await expect(section().locator('.account-message')).toContainText('Signed out.');
+  }
+  async function pressDelete() {
+    page.once('dialog', d => d.accept());
+    await section().locator('button', { hasText: 'Delete account' }).click();
+  }
+  const message = () => expect(section().locator('.account-message'));
+  const owners = async () => (await runs()).map(r => r.owner);
+  // Holds back the answers that `which` picks, until release() is called.
+  function holdAnswers(which) {
+    const h = { count: 0 };
+    const released = new Promise(res => { h.release = res; });
+    api.beforeAnswer = async (r) => {
+      if (!which(r)) return;
+      h.count += 1;
+      await released;
+    };
+    return h;
+  }
+  // The server deletes the account, and the connection is gone before its
+  // answer. Returns a function that brings the connection back.
+  function loseDeleteAnswer() {
+    let gone = false;
+    api.beforeAnswer = (r) => { gone = gone || r.method === 'DELETE'; return gone ? 'drop' : undefined; };
+    return () => { api.beforeAnswer = null; };
+  }
+
+  test('signing in on History, then Back: the run in progress stays listed in History after the next digit', async () => {
+    await typeDigits('1415');
+    await mark('game');
+    await openHistory();
+    await signIn('a@example.com');
+    await back('/');
+    await typeDigits('9');
+    await page.evaluate(() => PiRecorder.flush());
+    expect(await owners()).toEqual(['user-a']);
+    await openHistory();
+    await expect(page.locator('#runs-table tbody tr')).toHaveCount(1);
+    await page.locator('.back-link').click();
+    await at('/');
+    expect(await marked()).toBe('game');
+  });
+
+  test('signing in to one account and then another on History: the run in progress stays with the first', async () => {
+    await typeDigits('1415');
+    await openHistory();
+    await signIn('a@example.com');
+    await signOut();
+    await signIn('b@example.com');
+    await back('/');
+    await expect.poll(() => page.evaluate(() => PiAccount.userId())).toBe('user-b');
+    await typeDigits('9');
+    const id = await page.evaluate(() => PiRecorder.current().id);
+    await page.locator('#reset-btn').click();
+    await expect.poll(runs).toEqual([{ typed: 5, closed: true, end: 'restart', owner: 'user-a' }]);
+    await page.evaluate(() => PiSync.syncNow());
+    expect(api.puts).not.toContain(id);
+  });
+
+  test('a sign-in that ends during a run: the run joins the account', async () => {
+    await typeDigits('1415');
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await typeDigits('9');
+    await page.evaluate(() => PiRecorder.flush());
+    expect(await owners()).toEqual(['user-a']);
+  });
+
+  test('a Bullet run deleted with the account stays deleted when its time was up on Back', async () => {
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await setMode('bullet', 2);
+    await typeDigits('1415');
+    await openHistory();
+    await pressDelete();
+    await message().toHaveText('Account deleted.');
+    await page.waitForTimeout(1500);
+    await back('/');
+    await expect(shown()).toHaveCount(0);
+    await gameReady();
+    expect(await runs()).toEqual([]);
+  });
+
+  for (const [name, lost] of [['its answer was lost', true], ['its answer is still on the way', false]]) {
+    test(`Back after Delete account when ${name}: the game page loads itself again, with no run`, async () => {
+      await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+      await typeDigits('1415');
+      await openHistory();
+      if (lost) {
+        const reconnect = loseDeleteAnswer();
+        await pressDelete();
+        await message().toHaveText("Couldn't delete the account: No connection to the server");
+        reconnect();
+      } else {
+        const held = holdAnswers(r => r.method === 'DELETE');
+        await pressDelete();
+        await expect.poll(() => held.count).toBe(1);
+        setTimeout(held.release, 1500);
+      }
+      await back('/');
+      await expect(shown()).toHaveCount(0);
+      await gameReady();
+      await typeDigits('14');
+      await page.locator('#reset-btn').click();
+      await expect.poll(runs).toEqual([{ typed: 2, closed: true, end: 'restart', owner: null }]);
+    });
+  }
+
+  test('in the app, a page left during a sync stores nothing from the old answer after Back, when the account was deleted', async () => {
+    // As in the Android app, reading the session takes a moment, so the old
+    // answer can arrive on the page before it knows that the user signed out.
+    await page.addInitScript((apiBase) => {
+      const KEY = 'test-app-session';
+      window.PiApp = {
+        onmessage: null,
+        postMessage(text) {
+          const { id, method, args } = JSON.parse(text);
+          let result = true;
+          if (method === 'platform') result = { client: 'test', apiBase };
+          if (method === 'session') result = JSON.parse(localStorage.getItem(KEY) || 'null');
+          if (method === 'setSession') localStorage.setItem(KEY, JSON.stringify(args.session));
+          setTimeout(() => window.PiApp.onmessage({ data: JSON.stringify({ id, result }) }), 100);
+        },
+      };
+    }, origin + '/api');
+    const user = { id: 'user-a', email: 'a@example.com' };
+    api.users.set(user.id, { ...user, runs: new Map() });
+    api.tokens.set('token-app', user.id);
+    await page.evaluate((user) => {
+      localStorage.removeItem('pi-dev-api');
+      localStorage.setItem('test-app-session', JSON.stringify({ token: 'token-app', expiresAt: 1, user }));
+    }, user);
+    // Runs from another device, which the held answer has.
+    for (let i = 0; i < 20; i++) {
+      api.users.get(user.id).runs.set('other-' + i, JSON.stringify({
+        id: 'other-' + i, v: 1, seq: 'pi', mode: 'practice', startedAt: 1, end: 'restart',
+        summary: { typed: 1, correct: 1, reached: 1, bestStreak: 1, activeMs: 1 }, timeline: [],
+      }));
+    }
+    const held = holdAnswers(r => r.name === '/v1/runs' && r.from === '/');
+    await page.reload();
+    await gameReady();
+    await mark('game');
+    await expect.poll(() => held.count).toBe(1);
+    await openHistory();
+    await pressDelete();
+    await message().toHaveText('Account deleted.');
+    held.release();
+    await page.waitForTimeout(300);
+    await back('/');
+    expect(await marked()).toBe('game');
+    await expect.poll(() => page.evaluate(() => PiAccount.userId())).toBeNull();
+    await page.waitForTimeout(300);
+    expect(await runs()).toEqual([]);
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('pi-sync-')))).toEqual([]);
+  });
+
+  test('a page left during a sync syncs again after Back', async () => {
+    await page.evaluate(() => PiAccount.signInDev('a@example.com'));
+    await page.evaluate(() => PiSync.idle());
+    const held = holdAnswers(r => r.name === '/v1/runs' && r.from === '/' && held.count === 0);
+    await typeDigits('1415');
+    await mark('game');
+    await page.evaluate(() => { PiSync.syncNow(); });
+    await expect.poll(() => held.count).toBe(1);
+    const before = await page.evaluate(() => PiSync.status.lastSyncAt);
+    await openHistory();
+    await back('/');
+    expect(await marked()).toBe('game');
+    await expect.poll(() => page.evaluate(() => !PiSync.status.running && PiSync.status.lastSyncAt)).toBeGreaterThan(before);
+    held.release();
   });
 });

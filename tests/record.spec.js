@@ -610,4 +610,25 @@ test('a sprint that times out while the page is hidden: its whole length on the 
   const { activeMs, awayMs } = (await storedRuns(page))[0].summary;
   expect(activeMs).toBe(await page.evaluate(() => SPRINT_LIMIT_SECONDS * 1000));
   expect(Math.abs(activeMs - awayMs - at)).toBeLessThan(50);
+  // It ended during the time away, so there is no "r" before the end.
+  // (The two digits waiting to be checked are checked at the end.)
+  expect((await storedRuns(page)).map(kinds)).toEqual(['++p(away)==e']);
+});
+
+test('a Bullet run that a penalty ends stops its clock at the penalty', async ({ page }) => {
+  await page.evaluate(() => document.querySelector('input[name="mode"][value="bullet"]').closest('label').click());
+  await page.evaluate(() => {
+    Object.assign(state, { bulletStartSeconds: 20, bulletBudget: 20, bulletBonusSeconds: 0, bulletPenaltySeconds: 30 });
+  });
+  await typeDigits(page, '14');
+  await page.evaluate(() => { state.startTime -= 5000; });
+  await typeDigits(page, '9'); // wrong: the bank goes from 20 s to -10 s, 5 s into the run
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.end)).toEqual(['timeout']);
+  const { activeMs } = (await storedRuns(page))[0].summary;
+  expect(activeMs).toBeGreaterThanOrEqual(5000);
+  expect(activeMs).toBeLessThan(7000);
+  // The next run starts with its own clock.
+  await page.evaluate(() => document.querySelectorAll('.modal:not([hidden]) [data-close]').forEach(b => b.click()));
+  await page.locator('#reset-btn').click();
+  expect(await page.evaluate(() => state.bulletBankChangedAt)).toBe(0);
 });

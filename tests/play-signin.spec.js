@@ -438,6 +438,24 @@ test('Sign in with Google pressed while the server has the Play Games code: the 
   expect(seen.errors).toEqual([]);
 });
 
+test('a Google sign-in made on another page while the server has the Play Games code is kept', async ({ page, baseURL }) => {
+  const s = stubServer();
+  const g = gate();
+  s.hooks.push(async r => { if (r.path === '/v1/auth/play' && g.held++ === 0) await g.opened; });
+  await routeServer(page, s);
+  const seen = watch(page);
+  await open(page, baseURL, { url: '/index.html' });
+  await expect.poll(() => g.held).toBe(1);
+  // This page was left for History, where the user signed in with Google, and
+  // is shown again before it has read the stored session.
+  const google = s.signIn('user-g', 'g@example.com');
+  await page.evaluate(([k, v]) => localStorage.setItem(k, JSON.stringify(v)), [SESSION_KEY, google]);
+  g.release();
+  await expect.poll(() => seen.lines).toEqual(['info: Play Games sign-in not used: another sign-in started first']);
+  await expect.poll(() => s.sent('POST', '/v1/auth/logout').map(r => r.uid)).toEqual(['user-p']);
+  expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).user.id, SESSION_KEY)).toBe('user-g');
+});
+
 test('an account with no email: the Account section names Google Play Games', async ({ page, baseURL }) => {
   const s = stubServer();
   s.player = { id: 'user-p', email: null };

@@ -33,11 +33,12 @@ window.PiAccount = (() => {
   // session is not), so a new phone can start with it set; the user then
   // presses a sign-in button once.
   const SIGNED_OUT_KEY = 'pi-signed-out';
-  // A Delete account that hasn't finished: {ids, deleted}. ids are the user
-  // ids whose runs are to be deleted from this device. deleted is true once
-  // the server is known to have deleted the account; the runs are deleted
-  // only then. It is stored because the server's answer can be lost, and the
-  // page can be closed, before the runs are deleted (see deleteAccount).
+  // A Delete account that hasn't finished: {ids, deleted, key}. ids are the
+  // user ids whose runs are to be deleted from this device. deleted is true
+  // once the server is known to have deleted the account; the runs are
+  // deleted only then. key is different for each press of the button (see
+  // api). It is stored because the server's answer can be lost, and the page
+  // can be closed, before the runs are deleted (see deleteAccount).
   const DELETION_KEY = 'pi-deletion';
   // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
   // sign-in; the server moves it later on each use, so the session is kept
@@ -142,7 +143,7 @@ window.PiAccount = (() => {
     if (!session || session.token !== token) return;
     const asked = deletion();
     const deleted = !!asked && asked.ids.includes(userId());
-    if (deleted) setDeletion({ ids: asked.ids, deleted: true });
+    if (deleted) setDeletion({ ...asked, deleted: true });
     await leaveSession(deleted ? '1' : null);
     // Not awaited: it waits for the sync to end, and this can be the answer
     // to that sync's own request.
@@ -216,6 +217,10 @@ window.PiAccount = (() => {
     const base = apiBase();
     if (!base) throw Object.assign(new Error('No server is set for this app'), { code: 'no-server' });
     const sent = 'session' in opts ? opts.session : session;
+    // The unconfirmed Delete account that a good answer to this request
+    // disproves: one stored before the request was sent. The server may have
+    // answered an earlier request before it deleted the account.
+    const disproves = sent && !deleting ? deletion() : null;
     const headers = {};
     if (sent) headers.Authorization = 'Bearer ' + sent.token;
     const payload = body === undefined ? undefined : (typeof body === 'string' ? body : JSON.stringify(body));
@@ -255,8 +260,7 @@ window.PiAccount = (() => {
     if (res.status === 401 && sent) await sessionRefused(sent.token);
     // An account that answers still exists, so a 401 later on is for another
     // reason (an expired session, or a merge) and must not delete its runs.
-    // During deleteAccount the answer can be to a request sent before DELETE.
-    else if (res.ok && sent && !deleting) dropUnconfirmedDeletion();
+    else if (res.ok && disproves && disproves.key === (deletion() || {}).key) dropUnconfirmedDeletion();
     if (!res.ok) {
       const msg = (data && data.error) || `${res.status} ${res.statusText}`;
       throw Object.assign(new Error(msg), {
@@ -353,9 +357,11 @@ window.PiAccount = (() => {
     if (session || userSignIns.size || signedOutHere()) return;
     playTried = true;
     // The reason to drop this sign-in's result, or null to go on.
+    // The stored session is read too: the page may have been kept for Back
+    // while the user signed in on History, and not know that session yet.
     const notUsed = async () => {
       await userSignInsEnded();
-      if (session) return 'another sign-in started first';
+      if (session || await storedSession()) return 'another sign-in started first';
       if (signedOutHere()) return 'Sign out was pressed meanwhile';
       return null;
     };
@@ -379,13 +385,18 @@ window.PiAccount = (() => {
     }
   }
 
+  // Resolves with {deleted}: whether the server's answer showed that the
+  // account had been deleted, by an earlier Delete account that got no answer.
+  // Its runs are then deleted from this device too.
   async function signOut() {
     const signedIn = user();
     setSignedOutHere(signedIn && !signedIn.email ? 'play' : '1');
     try { await api('POST', '/v1/auth/logout'); } catch (e) { /* signed out here either way */ }
+    if (signedIn && await deletionFinished(signedIn.id)) return { deleted: true };
     dropUnconfirmedDeletion();
     if (PiNative.available) PiNative.call('signOut').catch(() => {});
     await saveSession(null);
+    return { deleted: false };
   }
 
   // Deletes the account and every run saved to it, on the server and here.
@@ -403,15 +414,18 @@ window.PiAccount = (() => {
     try {
       const { data: me } = await api('GET', '/v1/me', undefined, { session: s });
       ids = [s.user.id, ...((me && me.user && me.user.mergedFrom) || [])];
-      setDeletion({ ids, deleted: false });
+      const key = Date.now();
+      setDeletion({ ids, deleted: false, key });
       await api('DELETE', '/v1/me', undefined, { session: s });
-      setDeletion({ ids, deleted: true });
+      setDeletion({ ids, deleted: true, key });
     } catch (e) {
       // The server may have deleted the account without its answer arriving,
       // now or when the user pressed the button before. A 401 shows that it
       // has (see sessionRefused). DELETE itself can get that 401, because a
       // browser may send it again on a new connection when one is lost.
       if (e.status !== 401 && deletion()) await checkDeletion(s);
+      // The 401 can have been the answer to a sync's request.
+      if (await deletionFinished(s.user.id)) return;
       const asked = deletion();
       if (!asked || !asked.deleted) throw e;
       ids = asked.ids;
@@ -441,9 +455,18 @@ window.PiAccount = (() => {
   // the account: signs out, then deletes the runs. A call while one is under
   // way gets the same promise.
   let finishing = null;
+  const deletedIds = new Set(); // the ids of the accounts this page has done that for
   function finishDeletion(ids) {
     finishing = finishing || deleteHere(ids).finally(() => { finishing = null; });
     return finishing;
+  }
+
+  // Whether this page has finished deleting the account with this id, once a
+  // deletion under way has ended. Not for a sync to wait for: the deletion
+  // waits for the sync to end.
+  async function deletionFinished(id) {
+    if (finishing) await finishing;
+    return deletedIds.has(id);
   }
 
   async function deleteHere(ids) {
@@ -453,12 +476,14 @@ window.PiAccount = (() => {
     // changes). Waiting for it to end means it can't write this account's
     // runs or cursor back after they are deleted below.
     await PiSync.idle();
+    if (window.PiRecorder) PiRecorder.forgetOwners(ids);
     if (window.RunStore) {
       const runs = await RunStore.summaries();
       await RunStore.deleteAll(runs.filter(r => ids.includes(r.owner)).map(r => r.id));
     }
     ids.forEach(PiSync.forget);
     setDeletion(null);
+    ids.forEach(id => deletedIds.add(id));
   }
 
   // Goes on with a Delete account that an earlier page didn't finish.
@@ -469,6 +494,9 @@ window.PiAccount = (() => {
       if (asked.deleted) await finishDeletion(asked.ids);
       else if (asked.ids.includes(userId())) await checkDeletion(session);
       else setDeletion(null); // Signed out since, so the server can't be asked.
+      // A 401 to checkDeletion started the deletion of the runs. A game page
+      // shown again looks for its run after this (record.js).
+      if (finishing) await finishing;
     } catch (e) {
       console.warn('Could not delete the runs of the deleted account:', e);
     }
@@ -568,11 +596,15 @@ window.PiSync = (() => {
 
   // A sync keeps the session it started with: every request sends that
   // session's token, and the sync stops (code 'stopped', not reported) as
-  // soon as another session replaces it. Checked before each request and
-  // when its answer arrives, before anything from it is stored.
-  function check(ctx) {
+  // soon as another session replaces it, or the page is left. Checked before
+  // each request and when its answer arrives, and again before each change to
+  // what is stored.
+  function goesOn(ctx) {
     const s = PiAccount.session();
-    if (ctx.ctrl.signal.aborted || !s || s.token !== ctx.session.token) throw stopped();
+    return !ctx.ctrl.signal.aborted && !!s && s.token === ctx.session.token;
+  }
+  function check(ctx) {
+    if (!goesOn(ctx)) throw stopped();
   }
 
   function pause(ctx, ms) {
@@ -623,6 +655,7 @@ window.PiSync = (() => {
         delete r.syncRefusal;
         return r;
       });
+      check(ctx);
       localStorage.removeItem(cursorKey(ctx.uid));
     }
     // Stored last, so a page closed halfway through does all this again.
@@ -632,17 +665,14 @@ window.PiSync = (() => {
 
   // Gives this user the finished runs on this device that have no owner, as
   // signing in does (PiAccount's claimDeviceRuns). This catches a run that
-  // was under way when the user signed in: the recorder (record.js) saves
-  // each run with the owner it read when the run started, so its next save
-  // after the sign-in writes the run back with no owner. Resolves with the
-  // number of runs claimed.
+  // was under way in another tab when the user signed in: that tab's recorder
+  // (record.js) doesn't know of the sign-in, so its next save writes the run
+  // back with no owner. Resolves with the number of runs claimed.
   async function claimClosed(ctx, runs) {
     if (!runs.some(r => !r.owner && r.closed)) return 0;
     check(ctx);
     const claimed = await RunStore.update(r => {
-      if (r.owner || !r.closed) return undefined;
-      const s = PiAccount.session();
-      if (!s || s.token !== ctx.session.token) return undefined;
+      if (r.owner || !r.closed || !goesOn(ctx)) return undefined;
       r.owner = ctx.uid;
       return r;
     });
@@ -676,9 +706,7 @@ window.PiSync = (() => {
       check(ctx);
       if (runs.some(r => r.syncedAt)) localStorage.removeItem(cursorKey(ctx.uid));
       const taken = await RunStore.update(r => {
-        if (!isMerged(r)) return undefined;
-        const s = PiAccount.session();
-        if (!s || s.token !== ctx.session.token) return undefined;
+        if (!isMerged(r) || !goesOn(ctx)) return undefined;
         r.owner = ctx.uid;
         r.syncedAt = null;
         delete r.syncError;
@@ -762,15 +790,15 @@ window.PiSync = (() => {
       const { data } = await call(ctx, 'GET', `/v1/runs?after=${cursor}&limit=200`);
       if (await useEpoch(ctx, data.epoch)) return true;
       for (const r of data.runs) {
+        const local = await RunStore.summary(r.id);
+        check(ctx);
         if (r.deleted) {
-          const local = await RunStore.summary(r.id);
           if (local && local.owner === uid) {
             await RunStore.delete(r.id);
             status.changes += 1;
           }
           continue;
         }
-        const local = await RunStore.summary(r.id);
         if (!local) {
           await RunStore.put({ ...r, owner: uid, closed: true, syncedAt: Date.now() });
           status.changes += 1;
@@ -778,6 +806,7 @@ window.PiSync = (() => {
           await confirmSent(ctx, r.id, r);
         }
       }
+      check(ctx);
       if (data.cursor != null) {
         cursor = data.cursor;
         localStorage.setItem(cursorKey(uid), String(cursor));
@@ -888,6 +917,16 @@ window.PiSync = (() => {
       statusFor = uid;
       Object.assign(status, { lastSyncAt: null, error: null, unsent: 0, refused: [], full: null });
     }
+  });
+
+  // The page is being left. It may be kept for Back, and shown again after the
+  // user deleted the account or signed in to another one on a newer page. So
+  // the sync stops here, and none starts until PiAccount has read the stored
+  // session again (see its resume), which then starts one.
+  window.addEventListener('pagehide', () => {
+    clearTimeout(timer);
+    again = false;
+    if (current) current.ctrl.abort();
   });
 
   PiAccount.ready.then(() => { if (PiAccount.userId()) syncNow(); });

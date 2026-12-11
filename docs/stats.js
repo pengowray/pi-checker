@@ -44,6 +44,7 @@
 
   let allRuns = [];         // the runs this page shows (the signed-in user's, or this device's)
   let seqId = null;         // selected sequence
+  let seqChosen = false;    // whether the user selected it here
   let mode = 'all';         // selected mode, or 'all'
   let runsShown = RUNS_PAGE;
   const charts = {};
@@ -270,6 +271,7 @@
     try { fromHash = decodeURIComponent(fromHash); } catch (e) { /* a broken link: use it as it is */ }
     // The sequence shown can lose its last run (another account signed in).
     if (!seqId || !counts.has(seqId)) {
+      seqChosen = false;
       if (counts.has(fromHash)) seqId = fromHash;
       else seqId = allRuns.reduce((a, b) => (b.startedAt > a.startedAt ? b : a)).seq;
     }
@@ -308,6 +310,7 @@
 
   els.seq.addEventListener('change', () => {
     seqId = els.seq.value;
+    seqChosen = true;
     mode = 'all';
     runsShown = RUNS_PAGE;
     history.replaceState(null, '', '#' + encodeURIComponent(seqId));
@@ -1133,9 +1136,13 @@
     }, 150);
   });
 
-  // Back to the game on the sequence being looked at.
+  // Back to the game on the sequence being looked at. When the user didn't
+  // choose a sequence here, the link returns to the game page they came from,
+  // on any sequence (see page-links.js): History shows another one when the
+  // game's has no runs.
   document.getElementById('back-link').addEventListener('click', (e) => {
     if (seqId) e.currentTarget.href = 'index.html#' + encodeURIComponent(seqId);
+    e.currentTarget.toggleAttribute('data-same-sequence', seqChosen);
   });
 
   // A page kept for Back (in the back/forward cache) is shown again as it
