@@ -60,6 +60,9 @@ a.best-run { color: var(--accent); }
    The time chart is taller by the slider under its plot. */
 .chart-errors { height: 210px; }
 .chart-times { height: 250px; }
+/* On a touch screen, a swipe up or down over these charts scrolls the page.
+   The charts handle a sideways swipe (pan) and a pinch (zoom). */
+.chart-errors, .chart-times { touch-action: pan-y; }
 #positions-error, #times-error { margin: 0; }
 /* The line under each of those headings: the same look as .section-note.
    The sentence that says which runs are counted is a .section-note span

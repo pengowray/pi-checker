@@ -597,6 +597,53 @@ test('Errors by digit and Time taken by digit: two headings, two charts, one zoo
   }).toBe(true);
 });
 
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 411, height: 840 } });
+
+  // A one-finger swipe, sent as the browser's own touch input, so the
+  // browser decides whether it scrolls the page.
+  async function swipe(page, from, by) {
+    const cdp = await page.context().newCDPSession(page);
+    const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    await send('touchStart', [from]);
+    for (let i = 1; i <= 10; i++) {
+      await send('touchMove', [{ x: from.x + by.x * i / 10, y: from.y + by.y * i / 10 }]);
+      await page.waitForTimeout(16);
+    }
+    await send('touchEnd', []);
+    await cdp.detach();
+  }
+
+  for (const id of ['chart-positions', 'chart-times']) {
+    test(`a swipe up or down over ${id} scrolls the page; a swipe sideways moves both charts`, async ({ page }) => {
+      await page.goto('/stats.html');
+      await seed(page, { count: 40 });
+      await openPositions(page);
+      const zoom = [100, 150];
+      await page.evaluate(([startValue, endValue]) => echarts.getInstanceByDom(document.getElementById('chart-times'))
+        .dispatchAction({ type: 'dataZoom', startValue, endValue }), zoom);
+      const middle = () => page.evaluate((id) => {
+        const el = document.getElementById(id);
+        el.scrollIntoView({ block: 'center' });
+        const box = el.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }, id);
+
+      let from = await middle();
+      const before = await page.evaluate(() => scrollY);
+      await swipe(page, from, { x: 0, y: 150 });
+      await expect.poll(() => page.evaluate(() => scrollY)).toBeLessThan(before - 80);
+      expect(await zoomWindows(page)).toEqual([zoom, zoom]);
+
+      from = await middle();
+      const still = await page.evaluate(() => scrollY);
+      await swipe(page, from, { x: -120, y: 0 });
+      await expect.poll(async () => (await zoomWindows(page)).every(w => w[0] > zoom[0] && w[1] > zoom[1])).toBe(true);
+      expect(await page.evaluate(() => scrollY)).toBe(still);
+    });
+  }
+});
+
 test('when the timelines can\'t be read, each section says so, with Reload, in place of its chart', async ({ page }) => {
   await page.goto('/stats.html');
   await putRuns(page, [makeRun({ timeline: typedTimeline('14159') })]);

@@ -861,6 +861,12 @@
     // that, so does a slider under the time taken chart.
     const zoom = { startValue: 0, endValue: Math.min(rows.length, ZOOM_ROWS) - 1 };
     const slider = rows.length > ZOOM_ROWS;
+    // By default ECharts cancels every touch move over the plot, so a swipe
+    // up or down over the chart didn't scroll the page. With
+    // preventDefaultMouseMove false, .chart-errors and .chart-times in
+    // stats.css (touch-action) decide: up and down scrolls the page,
+    // sideways pans the chart.
+    const inside = { type: 'inside', ...zoom, preventDefaultMouseMove: false };
     pointerInk = t.ink2;
     const tooltip = own => ({
       ...baseOptions(t).tooltip, trigger: 'axis', formatter: ps => tip(ps[0].dataIndex, own),
@@ -883,7 +889,7 @@
       grid: { left: GRID_LEFT, right: 16, top: 12, bottom: 4, containLabel: true },
       xAxis: xAxis(),
       yAxis: { type: 'value', minInterval: 1, ...axisStyle(t) },
-      dataZoom: [{ type: 'inside', ...zoom }],
+      dataZoom: [inside],
       series: bars(rows.map(r => (r.gap ? null : r.wrong)), t.wrong),
       // With no error at any position, the plot says so.
       graphic: anyError ? [] : [{
@@ -898,7 +904,7 @@
       xAxis: xAxis(),
       yAxis: { type: 'value', minInterval: 100, ...axisStyle(t), axisLabel: { color: t.ink2, formatter: v => (v / 1000).toFixed(1) } },
       dataZoom: [
-        { type: 'inside', ...zoom },
+        inside,
         // The default handles are white, which doesn't show on the light
         // theme's white surface.
         ...(slider ? [{ type: 'slider', ...zoom, bottom: 4, height: 18, borderColor: t.grid, textStyle: { color: t.ink2 },
