@@ -618,6 +618,11 @@
           // '=': [t, '=', index, state, pos, missed?]
           const e = entries[ev[2]];
           if (e) { e.code = ev[3]; e.pos = ev[4]; e.missed = ev[5] || ''; }
+        } else if (kind === 'e') {
+          // The run ended and may go on in practice. The time until then
+          // isn't time taken to type the next digit, so that digit has no
+          // pause, like the first digit of a run.
+          lastAdd = null;
         }
       }
       for (const e of entries) settle(e);

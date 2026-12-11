@@ -549,6 +549,18 @@ test('the errors and time taken charts put each position at the same x, also aft
   await aligned('5');
 });
 
+test('Time taken by digit leaves out the wait between a run ending and Continue in practice', async ({ page }) => {
+  await page.goto('/stats.html');
+  await putRuns(page, [makeRun({
+    mode: 'hardcore', modes: ['hardcore', 'practice'],
+    timeline: [[0, '+', '1', 'c', 0], [400, '+', '4', 'c', 1], [800, '+', '9', 'w', 2], [800, 'e', 'failed'],
+      [13000, 'm', 'practice'], [13500, '+', '1', 'w', 3], [14000, '+', '9', 'c', 4]],
+  })]);
+  await page.reload();
+  await openPositions(page);
+  expect((await positionsOption(page)).pauses).toEqual([null, 400, 400, null, 500]);
+});
+
 test('Errors by digit and Time taken by digit: two headings, two charts, one zoom range', async ({ page }) => {
   await page.goto('/stats.html');
   await seed(page, { count: 40 });
