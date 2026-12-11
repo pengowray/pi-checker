@@ -496,9 +496,10 @@ window.PiAccount = (() => {
     // Another page finished it while this one was kept for Back, and resume
     // hasn't read the stored session yet: this page signs out here, so that
     // the message about the deletion comes after the change of account, which
-    // clears messages (account.js).
+    // clears messages (account.js). When the stored session is a newer one for
+    // the same account, leaveSession changes to it: the account exists.
     if (userId() === id) await leaveSession('1');
-    return true;
+    return userId() !== id;
   }
 
   async function deleteHere(ids) {

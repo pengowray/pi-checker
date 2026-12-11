@@ -927,7 +927,6 @@ test.describe('signed in', () => {
     });
   }
 
-
   // Signs a@example.com in as in the Android app: the app keeps the session, and
   // each call to it takes 100 ms. The next page loaded uses it.
   async function signInAsInApp() {
@@ -955,10 +954,15 @@ test.describe('signed in', () => {
     return user;
   }
 
-  test('in the app, History left during Delete account, whose answer is lost: the message says the account is deleted', async () => {
+  // Starts Delete account on History in the app, goes Back while the server
+  // hasn't answered, and waits until the game page has noted the account as
+  // deleted. wrong: the account still exists, and the game page's 401 has another
+  // reason. meanwhile() runs then, the answer is lost, and Forward shows History.
+  async function leaveHistoryDuringDelete({ wrong = false, meanwhile } = {}) {
     await typeDigits('1415');
     await page.locator('#reset-btn').click();
-    await signInAsInApp();
+    const user = await signInAsInApp();
+    const account = api.users.get(user.id);
     await page.reload();
     await gameReady();
     await openHistory();
@@ -973,17 +977,44 @@ test.describe('signed in', () => {
     };
     await pressDelete();
     await expect.poll(() => count).toBe(1);
+    if (wrong) {
+      api.users.set(user.id, account);
+      api.tokens.delete('token-app');
+    }
     await back('/');
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem('pi-deleted-accounts'))).not.toBeNull();
+    if (meanwhile) await meanwhile(user);
     lose();
     await page.waitForTimeout(300);
     await forward('/stats.html*');
     expect(await marked()).toBe('history');
+  }
+
+  test('in the app, History left during Delete account, whose answer is lost: the message says the account is deleted', async () => {
+    await leaveHistoryDuringDelete();
     await message().toHaveText('Account deleted.');
     await page.waitForTimeout(500);
     await message().toHaveText('Account deleted.');
     await expect(section().locator('.account-line')).toHaveCount(0);
   });
+
+  test('the same, but the account exists and was signed in to again: the message says it is not deleted', async () => {
+    await leaveHistoryDuringDelete({
+      wrong: true,
+      meanwhile: async (user) => {
+        api.tokens.set('token-again', user.id);
+        await page.evaluate((user) => {
+          localStorage.setItem('test-app-session', JSON.stringify({ token: 'token-again', expiresAt: 1, user }));
+          localStorage.removeItem('pi-signed-out');
+        }, user);
+      },
+    });
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    await page.waitForTimeout(500);
+    await message().toHaveText("Couldn't delete the account: No connection to the server");
+    await expect(section().locator('.account-line')).toContainText('a@example.com');
+  });
+
 
   test('in the app, a page left during a sync stores nothing from the old answer after Back, when the account was deleted', async () => {
     // As in the Android app, reading the session takes a moment, so the old
