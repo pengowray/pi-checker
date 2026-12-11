@@ -441,3 +441,67 @@ test('a wrong paste ends Hardcore, then Continue in practice: one practice run t
   await expect(page.locator('#stat-correct')).toHaveText('2');
   await expect(page.locator('#stat-skipped')).toHaveText('4');
 });
+
+// Whether the page is hidden, as another app or tab in front makes it.
+async function setHidden(page, hidden) {
+  await page.evaluate((hidden) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+const kinds = run => run.timeline.map(ev => (ev[1] === 'p' ? `p(${ev[2]})` : ev[1])).join('');
+
+test('a run is stored 2 seconds after the last digit, with the page still open', async ({ page }) => {
+  await typeDigits(page, '141');
+  expect(await storedRuns(page)).toEqual([]);
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.summary.typed), { timeout: 4000 }).toEqual([3]);
+  // Typing on: the stored run is brought up to date the same way.
+  await typeDigits(page, '59');
+  await expect.poll(async () => (await storedRuns(page)).map(r => [r.summary.typed, r.closed]), { timeout: 4000 }).toEqual([[5, false]]);
+});
+
+test('Pause in practice is in the timeline, and typing a digit ends it', async ({ page }) => {
+  await setPractice(page);
+  await typeDigits(page, '1415');
+  await page.locator('#stop-btn').click();
+  await page.waitForTimeout(300);
+  await typeDigits(page, '92');
+  await page.locator('#reset-btn').click();
+  await expect.poll(async () => (await storedRuns(page)).map(r => r.closed)).toEqual([true]);
+  const [run] = await storedRuns(page);
+  expect(kinds(run).replace(/=/g, '')).toBe('++++p(pause)r++e');
+  const times = run.timeline.map(ev => ev[0]);
+  expect([...times].sort((a, b) => a - b)).toEqual(times);
+});
+
+test('time with the page hidden is in the timeline, once when practice is paused too', async ({ page }) => {
+  await typeDigits(page, '14');
+  await setHidden(page, true);
+  // Stored at once, with the "p".
+  await expect.poll(async () => (await storedRuns(page)).map(kinds)).toEqual(['++p(away)']);
+  await setHidden(page, false);
+  await typeDigits(page, '1');
+  await page.evaluate(() => PiRecorder.flush());
+  expect((await storedRuns(page)).map(kinds)).toEqual(['++p(away)r+']);
+
+  // Paused, hidden and shown again: still paused, so one "p" and no "r".
+  await page.locator('#reset-btn').click();
+  await setPractice(page);
+  await typeDigits(page, '14');
+  await page.locator('#stop-btn').click();
+  await setHidden(page, true);
+  await setHidden(page, false);
+  await page.evaluate(() => PiRecorder.flush());
+  expect((await storedRuns(page)).filter(r => !r.closed).map(r => kinds(r).replace(/=/g, ''))).toEqual(['++p(pause)']);
+});
+
+test('a run that has ended gets no events when the page is hidden', async ({ page }) => {
+  await typeDigits(page, '149'); // 9 is wrong: Hardcore ends
+  await setHidden(page, true);
+  await setHidden(page, false);
+  await page.locator('#continue-btn').click();
+  await typeDigits(page, '5');
+  await page.evaluate(() => PiRecorder.flush());
+  expect((await storedRuns(page)).map(r => kinds(r).replace(/=/g, ''))).toEqual(['+++em+']);
+});

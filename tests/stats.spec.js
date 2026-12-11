@@ -181,6 +181,9 @@ test('errors by digit: a left-out digit counts once, at its own position', async
   await page.locator('#practice-switch').evaluate(el => el.blur());
   for (const d of '14159653') await page.keyboard.press(d);
   await page.locator('#reset-btn').click();
+  // A reload before the run is written would lose it.
+  const closedRuns = () => page.evaluate(async () => (await RunStore.summaries()).filter(r => r.closed).length);
+  await expect.poll(closedRuns).toBe(1);
   // The same with delayed checking: the digits are checked on Enter.
   await page.evaluate(() => localStorage.setItem('pi-delayed-checking', '1'));
   await page.reload();
@@ -190,7 +193,7 @@ test('errors by digit: a left-out digit counts once, at its own position', async
   for (const d of '14159653') await page.keyboard.press(d);
   await page.keyboard.press('Enter');
   await page.locator('#reset-btn').click();
-  await expect.poll(() => page.evaluate(async () => (await RunStore.summaries()).filter(r => r.closed).length)).toBe(2);
+  await expect.poll(closedRuns).toBe(2);
 
   await page.goto('/stats.html');
   await openPositions(page);
@@ -399,8 +402,8 @@ test('DOOM tooltips name each position by number and by its name in the C source
     + '<br>No error in the 1 run that reached position 4');
   // Nothing was typed before the first value, so no time was measured.
   expect(tips.errors[0]).toBe('<b>Position 1 (rndtable[0])</b> is 0<br>No error in the 1 run that reached position 1'
-    + '<br>Time taken: not measured for the first value typed in a run');
-  expect(tips.times[0]).toBe('<b>Position 1 (rndtable[0])</b> is 0<br>Time taken: not measured for the first value typed in a run'
+    + '<br>Time taken: not measured for the first value typed in a run or after a pause');
+  expect(tips.times[0]).toBe('<b>Position 1 (rndtable[0])</b> is 0<br>Time taken: not measured for the first value typed in a run or after a pause'
     + '<br>No error in the 1 run that reached position 1');
   for (const t of [tips.errors, tips.times]) {
     expect(t[2]).toBe('No run typed the value at position 3 (rndtable[2])');
@@ -559,6 +562,22 @@ test('Time taken by digit leaves out the wait between a run ending and Continue 
   await page.reload();
   await openPositions(page);
   expect((await positionsOption(page)).pauses).toEqual([null, 400, 400, null, 500]);
+});
+
+test('Time taken by digit leaves out the digit typed after a pause, or after the page was hidden', async ({ page }) => {
+  await page.goto('/stats.html');
+  await putRuns(page, [makeRun({
+    timeline: [[0, '+', '1', 'c', 0], [400, '+', '4', 'c', 1], [900, 'p', 'pause'], [9000, 'r'], [9000, '+', '1', 'c', 2],
+      [9600, '+', '5', 'c', 3], [9900, 'p', 'away'], [60000, 'r'], [61000, '+', '9', 'c', 4], [61700, '+', '2', 'c', 5]],
+  })]);
+  await page.reload();
+  await openPositions(page);
+  expect((await positionsOption(page)).pauses).toEqual([null, 400, null, 600, null, 700]);
+  const tip = await page.evaluate(() => {
+    const f = echarts.getInstanceByDom(document.getElementById('chart-times')).getOption().tooltip[0].formatter;
+    return f([{ dataIndex: 2 }]);
+  });
+  expect(tip).toContain('Time taken: not measured for the first digit typed in a run or after a pause');
 });
 
 test('Errors by digit and Time taken by digit: two headings, two charts, one zoom range', async ({ page }) => {

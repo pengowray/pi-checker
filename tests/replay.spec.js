@@ -272,3 +272,21 @@ test('a stored run whose first mode has only skipped entries is named by the mod
   await page.goto('/replay.html?id=skipped-first');
   await expect(page.locator('#run-what')).toHaveText('DOOM rndtable · Hey, not too rough');
 });
+
+test('a run that was left ends at its last change, not when the page was hidden', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => PiRecorder.ready);
+  await typeDigits(page, '141');
+  await page.evaluate(() => PiRecorder.flush());
+  const id = await page.evaluate(async () => {
+    const run = (await RunStore.all())[0];
+    Object.assign(run, { id: 'left-run', closed: true, end: 'left',
+      timeline: [[0, '+', '1', 'c', 0], [500, 'p', 'away'], [9000, 'r'], [9500, '+', '4', 'c', 1], [60000, 'p', 'away']] });
+    await RunStore.put(run);
+    return run.id;
+  });
+  await page.goto('/replay.html?id=' + id);
+  expect(await page.evaluate(() => PiReplay.total)).toBe(9500);
+  await page.evaluate(() => PiReplay.seek(PiReplay.total));
+  await expect(page.locator('#user-digits .digit')).toHaveText(['1', '4']);
+});

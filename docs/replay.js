@@ -38,7 +38,7 @@
   // ---- The run ----
   let run = null;
   let def = null;            // SEQUENCES entry, or null for an unknown id
-  let tl = [];               // run.timeline
+  let tl = [];               // run.timeline, without its "p" and "r" events
   let total = 0;             // run time of the last event, ms
   let gs = 0;                // digits per group, 0 when not grouped
   let spaceBoundaries = null;
@@ -660,7 +660,9 @@
   function setup(r) {
     run = r;
     def = SEQUENCES[run.seq] || null;
-    tl = Array.isArray(run.timeline) ? run.timeline : [];
+    // "p" and "r" (paused or away, and back) change nothing on the display.
+    // Without them a run that was left ends at its last change.
+    tl = (Array.isArray(run.timeline) ? run.timeline : []).filter(ev => ev[1] !== 'p' && ev[1] !== 'r');
     runTimeList = runTimes();
     total = tl.length ? tl[tl.length - 1][0] : 0;
     const settings = run.settings || {};

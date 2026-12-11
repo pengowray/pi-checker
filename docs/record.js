@@ -19,8 +19,11 @@ window.PiRecorder = (() => {
   //   3: DOOM in hardcore (Nightmare) scores the value that ends the run as
   //      wrong, at its position (engine 2 left it unscored, with wrong 0).
   const ENGINE = 3;
-  // The run in progress is written to the store after this many timeline
-  // events, so little is lost if the app is closed without warning.
+  // The run in progress is written to the store when nothing has changed for
+  // SAVE_AFTER_MS, and after every SAVE_EVERY timeline events while digits
+  // keep coming, so little is lost if the app is closed without warning. Each
+  // write is of the whole run, which is why not every digit is written.
+  const SAVE_AFTER_MS = 2000;
   const SAVE_EVERY = 50;
   // While its game page is open, a run holds a Web Lock named this plus its
   // id, so a game page opened in another tab doesn't close it as left.
@@ -37,6 +40,7 @@ window.PiRecorder = (() => {
   let lastPerf = 0, lastWall = 0; // the clocks at the previous event
   let releaseLock = null; // ends the run's Web Lock, when it has one
   let unsaved = 0;    // timeline events since the last write
+  let saveTimer = null;
   let added = false;  // whether any entry was ever added (runs without are not kept)
   let stored = false; // whether this run has been written to the store
   // What the timeline has said so far, per entry index.
@@ -45,6 +49,8 @@ window.PiRecorder = (() => {
   // The run's time when practice was last paused (Stop), while it stays
   // paused; null otherwise.
   let pausedAt = null;
+  // Whether the timeline's last "p" has no "r" after it (see noteIdle).
+  let idle = false;
 
   function uuid() {
     if (crypto.randomUUID) return crypto.randomUUID();
@@ -258,6 +264,7 @@ window.PiRecorder = (() => {
     lastBudget = state.mode === 'bullet' ? state.bulletStartSeconds : null;
     lastEnd = null;
     pausedAt = null;
+    idle = false;
   }
 
   // ms since the run's first event, including time the device slept.
@@ -303,6 +310,28 @@ window.PiRecorder = (() => {
     });
   }
 
+  // Writes the run once nothing has changed for SAVE_AFTER_MS.
+  function saveLater() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (run && unsaved > 0) save();
+    }, SAVE_AFTER_MS);
+  }
+
+  // Times when the user can't type: practice is paused, or the page is hidden
+  // (another app or tab is in front, or the screen is off). A "p" event, with
+  // 'pause' or 'away', marks where such a time starts, and an "r" event where
+  // the run can go on. History leaves the digit typed after a "p" out of Time
+  // taken by digit. A run that has ended gets neither.
+  function noteIdle() {
+    const paused = state.mode === 'practice' && state.practicePaused;
+    const now = !lastEnd && (paused || document.visibilityState === 'hidden');
+    if (now === idle) return;
+    idle = now;
+    if (lastEnd) return;
+    push(now ? ['p', paused ? 'pause' : 'away'] : ['r']);
+  }
+
   // The run goes on in mode `to`: the summary so far is the starting mode's
   // part (History counts it towards that mode's bests), and an "m" event
   // marks where the new mode's part starts.
@@ -330,10 +359,13 @@ window.PiRecorder = (() => {
       if (state.entries.length === 0) return;
       begin();
     }
+    const eventsBefore = run.timeline.length;
     const es = state.entries;
     const n = es.length;
     const had = chars.length;
     const bytes = isBytes(run.seq);
+    // Typing a digit resumes paused practice: the "r" goes before its "+".
+    if (idle) noteIdle();
 
     // The first index where the entries differ in character from what was
     // recorded: everything from there on was erased (and maybe retyped).
@@ -391,6 +423,7 @@ window.PiRecorder = (() => {
     } else {
       pausedAt = null;
     }
+    noteIdle();
     const end = endState();
     if (end !== lastEnd) {
       lastEnd = end;
@@ -403,6 +436,7 @@ window.PiRecorder = (() => {
       }
     }
     if (unsaved >= SAVE_EVERY) save();
+    else if (run.timeline.length > eventsBefore) saveLater();
   }
 
   // script.js calls this when the run in progress is about to go on in mode
@@ -466,7 +500,9 @@ window.PiRecorder = (() => {
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && run && unsaved > 0) save();
+    if (!run) return;
+    noteIdle();
+    if (document.visibilityState === 'hidden' && unsaved > 0) save();
   });
   window.addEventListener('pagehide', () => {
     if (run && unsaved > 0) save();

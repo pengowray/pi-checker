@@ -618,9 +618,10 @@
           // '=': [t, '=', index, state, pos, missed?]
           const e = entries[ev[2]];
           if (e) { e.code = ev[3]; e.pos = ev[4]; e.missed = ev[5] || ''; }
-        } else if (kind === 'e') {
-          // The run ended and may go on in practice. The time until then
-          // isn't time taken to type the next digit, so that digit has no
+        } else if (kind === 'e' || kind === 'p') {
+          // The run ended and may go on in practice ("e"), or practice was
+          // paused or the page was hidden ("p"). The time until typing goes
+          // on isn't time taken to type the next digit, so that digit has no
           // pause, like the first digit of a run.
           lastAdd = null;
         }
@@ -847,10 +848,11 @@
     };
     // DOOM measures the time from the separator to a value's first digit.
     // No time is measured for the first key a run typed (nothing was typed
-    // before it), or for a position only ever found left out.
+    // before it), the first after a pause (see positionStats), or a position
+    // only ever found left out.
     const timeName = bytes ? 'Median time taken to start typing' : 'Median time taken';
     const timeLine = r => (r.pause != null ? `${timeName}: ${seconds(r.pause)}`
-      : `Time taken: not measured for ${r.typed ? `the first ${unit()} typed in a run` : `a missed ${unit()}`}`);
+      : `Time taken: not measured for ${r.typed ? `the first ${unit()} typed in a run or after a pause` : `a missed ${unit()}`}`);
     // Both charts' tooltips name the position and its value the same way
     // and give both figures, the chart's own first.
     const tip = (i, own) => {
