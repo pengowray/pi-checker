@@ -607,6 +607,14 @@ test('Errors by digit and Time taken by digit: two headings, two charts, one zoo
     const [upper, lower] = await zoomWindows(page);
     return upper[1] - upper[0] > 20 && upper[0] === lower[0] && upper[1] === lower[1];
   }).toBe(true);
+
+  // Dragging it sideways with the mouse pans both, and selects no text.
+  const [start] = await zoomWindows(page);
+  await page.mouse.down();
+  await page.mouse.move(point.x - 60, point.y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await zoomWindows(page)).every(w => w[0] > start[0] && w[1] > start[1])).toBe(true);
+  expect(await page.evaluate(() => String(getSelection()))).toBe('');
 });
 
 test.describe('on a touch screen', () => {
