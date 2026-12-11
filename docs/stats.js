@@ -620,11 +620,13 @@
           // '=': [t, '=', index, state, pos, missed?]
           const e = entries[ev[2]];
           if (e) { e.code = ev[3]; e.pos = ev[4]; e.missed = ev[5] || ''; }
-        } else if (kind === 'e' || kind === 'p') {
+        } else if (kind === 'e' || kind === 'p' || kind === 'r') {
           // The run ended and may go on in practice ("e"), or practice was
-          // paused or the page was hidden ("p"). The time until typing goes
-          // on isn't time taken to type the next digit, so that digit has no
-          // pause, like the first digit of a run.
+          // paused or the page was hidden ("p") until the "r". The time until
+          // typing goes on isn't time taken to type the next digit, so that
+          // digit has no pause, like the first digit of a run. A digit can be
+          // skipped while practice is paused, so there can be a "+" between
+          // the "p" and the "r".
           lastAdd = null;
         }
       }

@@ -505,3 +505,78 @@ test('a run that has ended gets no events when the page is hidden', async ({ pag
   await page.evaluate(() => PiRecorder.flush());
   expect((await storedRuns(page)).map(r => kinds(r).replace(/=/g, ''))).toEqual(['+++em+']);
 });
+
+test('coming back to a run and leaving again without typing does not write it again', async ({ page }) => {
+  await typeDigits(page, '1415');
+  await setHidden(page, true);
+  await expect.poll(async () => (await storedRuns(page)).map(kinds)).toEqual(['++++p(away)']);
+  const [before] = await storedRuns(page);
+  // The game clock runs on while the page is hidden, so a write now would
+  // add this time to activeMs.
+  await page.waitForTimeout(1500);
+  await setHidden(page, false);
+  await page.waitForTimeout(100);
+  await setHidden(page, true);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  await page.waitForTimeout(300);
+  expect(await storedRuns(page)).toEqual([before]);
+
+  // Typing on: the next write has every "p" and "r".
+  await setHidden(page, false);
+  await typeDigits(page, '9');
+  await page.evaluate(() => PiRecorder.flush());
+  expect((await storedRuns(page)).map(kinds)).toEqual(['++++p(away)rp(away)r+']);
+});
+
+test.describe('with the back/forward cache', () => {
+  // Playwright turns this cache off, and the cache doesn't keep pages sent
+  // with no-store, as the test server sends them. So this starts its own
+  // browser and its own server. The headless shell has no such cache, hence
+  // the channel (the full Chromium).
+  let browser, server, origin;
+  test.beforeAll(async ({ playwright }) => {
+    const http = require('http'), fs = require('fs'), path = require('path');
+    const docs = path.join(__dirname, '..', 'docs');
+    const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
+    server = http.createServer((req, res) => {
+      const name = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+      const file = path.join(docs, name === '/' ? 'index.html' : path.normalize(name));
+      fs.readFile(file, (err, data) => {
+        if (err) { res.writeHead(404); res.end(); return; }
+        res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'max-age=600' });
+        res.end(data);
+      });
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    origin = `http://127.0.0.1:${server.address().port}`;
+    browser = await playwright.chromium.launch({ channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'] });
+  });
+  test.afterAll(async () => {
+    if (browser) await browser.close();
+    if (server) server.close();
+  });
+
+  for (const [name, leave] of [
+    ['the History link', page => page.locator('#history-link').click()],
+    ['a page opened with digits not stored yet', page => page.evaluate(() => { location.href = 'stats.html'; })],
+  ]) {
+    test(`Back from History returns to the run in progress (${name})`, async () => {
+      const page = await browser.newPage();
+      await page.goto(origin + '/');
+      await page.evaluate(() => PiRecorder.ready);
+      await typeDigits(page, '1415');
+      const id = await page.evaluate(() => PiRecorder.current().id);
+      await leave(page);
+      await page.waitForURL('**/stats.html*');
+      await expect(page.locator('#runs-table')).toBeVisible();
+      await page.waitForTimeout(500);
+      // page.goBack() waits for a load event, which a page kept in the cache
+      // doesn't get.
+      await page.evaluate(() => { setTimeout(() => history.back()); });
+      await page.waitForURL(origin + '/', { waitUntil: 'commit' });
+      await expect(page.locator('#user-digits .digit')).toHaveText(['1', '4', '1', '5']);
+      expect(await page.evaluate(() => PiRecorder.current().id)).toBe(id);
+      await page.close();
+    });
+  }
+});

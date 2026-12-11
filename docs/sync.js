@@ -33,6 +33,12 @@ window.PiAccount = (() => {
   // session is not), so a new phone can start with it set; the user then
   // presses a sign-in button once.
   const SIGNED_OUT_KEY = 'pi-signed-out';
+  // A Delete account that hasn't finished: {ids, deleted}. ids are the user
+  // ids whose runs are to be deleted from this device. deleted is true once
+  // the server is known to have deleted the account; the runs are deleted
+  // only then. It is stored because the server's answer can be lost, and the
+  // page can be closed, before the runs are deleted (see deleteAccount).
+  const DELETION_KEY = 'pi-deletion';
   // {token, expiresAt, user: {id, email}}. expiresAt is the expiry given at
   // sign-in; the server moves it later on each use, so the session is kept
   // until the server answers 401.
@@ -115,22 +121,49 @@ window.PiAccount = (() => {
     return session;
   }
 
+  function deletion() {
+    try { return JSON.parse(localStorage.getItem(DELETION_KEY) || 'null'); } catch (e) { return null; }
+  }
+
+  // value: see DELETION_KEY; null when there is none.
+  function setDeletion(value) {
+    try {
+      if (value) localStorage.setItem(DELETION_KEY, JSON.stringify(value));
+      else localStorage.removeItem(DELETION_KEY);
+    } catch (e) { /* storage unavailable: an unfinished deletion isn't resumed */ }
+  }
+
   // The server answered 401 to the session with this token: it has expired,
-  // or was ended elsewhere. The runs stay on this device.
+  // or was ended elsewhere. The runs stay on this device, unless the user
+  // asked to delete this account and the server's answer was lost: then the
+  // 401 is taken to mean that the account is deleted.
   async function sessionRefused(token) {
     // A 401 for a session that this page has since replaced changes nothing.
-    const replaced = () => !session || session.token !== token;
-    if (replaced()) return;
+    if (!session || session.token !== token) return;
+    const asked = deletion();
+    const deleted = !!asked && asked.ids.includes(userId());
+    if (deleted) setDeletion({ ids: asked.ids, deleted: true });
+    await leaveSession(deleted ? '1' : null);
+    // Not awaited: it waits for the sync to end, and this can be the answer
+    // to that sync's own request.
+    if (deleted) finishDeletion(asked.ids).catch(() => {});
+  }
+
+  // Stops using this page's session. Usually that signs the device out;
+  // signedOut, when given, is then stored as the SIGNED_OUT_KEY value. But
+  // when another page signed in after this one read its session (a second
+  // tab, or the page after this one when Back returns here), this page
+  // changes to that page's session.
+  async function leaveSession(signedOut) {
+    const { token } = session;
     const stored = await storedSession();
-    if (replaced()) return;
+    if (!session || session.token !== token) return;
     if (stored && stored.token !== token) {
-      // Another page signed in after this one read its session (a second tab,
-      // or the page after this one when Back returns here). This page now uses
-      // that session.
       session = stored;
       listeners.forEach(fn => fn(session));
       if (window.PiSync) PiSync.syncNow();
     } else {
+      if (signedOut) setSignedOutHere(signedOut);
       await saveSession(null);
     }
   }
@@ -346,6 +379,7 @@ window.PiAccount = (() => {
     const signedIn = user();
     setSignedOutHere(signedIn && !signedIn.email ? 'play' : '1');
     try { await api('POST', '/v1/auth/logout'); } catch (e) { /* signed out here either way */ }
+    dropUnconfirmedDeletion();
     if (PiNative.available) PiNative.call('signOut').catch(() => {});
     await saveSession(null);
   }
@@ -355,33 +389,88 @@ window.PiAccount = (() => {
   // merged into this one: a run in progress, or all of them when no sync has
   // run since the merge (see takeMergedRuns in PiSync). The server forgets
   // the ids of the merged accounts when it deletes this one, so they are read
-  // before that. Both requests send the same session, so the account deleted
+  // before that. Every request sends the same session, so the account deleted
   // is the one that was signed in when the user pressed the button.
   async function deleteAccount() {
     const s = session;
-    const { data: me } = await api('GET', '/v1/me', undefined, { session: s });
-    const mergedFrom = (me && me.user && me.user.mergedFrom) || [];
-    await api('DELETE', '/v1/me', undefined, { session: s });
-    setSignedOutHere('1');
-    if (PiNative.available) PiNative.call('signOut').catch(() => {});
+    let ids;
+    try {
+      const { data: me } = await api('GET', '/v1/me', undefined, { session: s });
+      ids = [s.user.id, ...((me && me.user && me.user.mergedFrom) || [])];
+      setDeletion({ ids, deleted: false });
+      await api('DELETE', '/v1/me', undefined, { session: s });
+      setDeletion({ ids, deleted: true });
+    } catch (e) {
+      // The server may have deleted the account without its answer arriving,
+      // now or when the user pressed the button before. A 401 shows that it
+      // has (see sessionRefused). DELETE itself can get that 401, because a
+      // browser may send it again on a new connection when one is lost.
+      if (e.status !== 401 && deletion()) await checkDeletion(s);
+      const asked = deletion();
+      if (!asked || !asked.deleted) throw e;
+      ids = asked.ids;
+    }
+    await finishDeletion(ids);
+  }
+
+  // Asks the server whether an account still exists after its deletion got
+  // no answer. If it does, the deletion is dropped: the user was told that
+  // it failed. If the server answers 401, sessionRefused goes on with the
+  // deletion. With no answer it stays, for the next sync or page load.
+  async function checkDeletion(s) {
+    try {
+      await api('GET', '/v1/me', undefined, { session: s });
+      dropUnconfirmedDeletion();
+    } catch (e) { /* see above */ }
+  }
+
+  function dropUnconfirmedDeletion() {
+    const asked = deletion();
+    if (asked && !asked.deleted) setDeletion(null);
+  }
+
+  // The part of Delete account on this device, once the server has deleted
+  // the account: signs out, then deletes the runs. A call while one is under
+  // way gets the same promise.
+  let finishing = null;
+  function finishDeletion(ids) {
+    finishing = finishing || deleteHere(ids).finally(() => { finishing = null; });
+    return finishing;
+  }
+
+  async function deleteHere(ids) {
+    if (ids.includes(userId())) await leaveSession('1');
+    if (!session && PiNative.available) PiNative.call('signOut').catch(() => {});
     // Signing out stops a running sync (PiSync stops when the session
     // changes). Waiting for it to end means it can't write this account's
     // runs or cursor back after they are deleted below.
-    await saveSession(null);
-    if (window.PiSync) await PiSync.idle();
-    const ids = new Set([s.user.id, ...mergedFrom]);
+    await PiSync.idle();
     if (window.RunStore) {
       const runs = await RunStore.summaries();
-      for (const r of runs) if (ids.has(r.owner)) await RunStore.delete(r.id);
+      await RunStore.deleteAll(runs.filter(r => ids.includes(r.owner)).map(r => r.id));
     }
-    if (window.PiSync) ids.forEach(PiSync.forget);
+    ids.forEach(PiSync.forget);
+    setDeletion(null);
+  }
+
+  // Goes on with a Delete account that an earlier page didn't finish.
+  async function resumeDeletion() {
+    const asked = deletion();
+    if (!asked) return;
+    try {
+      if (asked.deleted) await finishDeletion(asked.ids);
+      else if (asked.ids.includes(userId())) await checkDeletion(session);
+      else setDeletion(null); // Signed out since, so the server can't be asked.
+    } catch (e) {
+      console.warn('Could not delete the runs of the deleted account:', e);
+    }
   }
 
   function userId() { return session && session.user ? session.user.id : null; }
   function user() { return session ? session.user : null; }
 
   const ready = (window.PiPlatformReady || Promise.resolve()).then(loadSession);
-  ready.then(signInWithPlayGames);
+  ready.then(resumeDeletion).then(signInWithPlayGames);
 
   return {
     ready, canSignIn, canSignInPlay, playSignInPrimary, apiBase, api, userId, user,

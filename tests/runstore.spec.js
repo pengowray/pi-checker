@@ -93,7 +93,10 @@ test('aborted and failed transactions reject, and change nothing', async ({ page
     ]);
     // The transaction aborts after its writes have succeeded, with no
     // request left to fail and no error event, as when storage runs out at
-    // commit.
+    // commit. abort() isn't allowed after commit(), so commit() does nothing
+    // here.
+    const { commit } = IDBTransaction.prototype;
+    IDBTransaction.prototype.commit = () => {};
     const put = IDBObjectStore.prototype.put;
     const pending = new Map();
     IDBObjectStore.prototype.put = function (...args) {
@@ -111,6 +114,7 @@ test('aborted and failed transactions reject, and change nothing', async ({ page
       update: await settle(RunStore.update(r => { r.owner = 'user-1'; return r; })),
     };
     IDBObjectStore.prototype.put = put;
+    IDBTransaction.prototype.commit = commit;
     const thrown = await settle(RunStore.update(() => { throw new Error('fn failed'); }));
     const left = (await RunStore.summaries()).map(s => [s.id, s.owner]);
     return { aborted, thrown, left };

@@ -580,6 +580,17 @@ test('Time taken by digit leaves out the digit typed after a pause, or after the
   expect(tip).toContain('Time taken: not measured for the first digit typed in a run or after a pause');
 });
 
+test('Time taken by digit leaves out the digit typed after a pause in which a digit was skipped', async ({ page }) => {
+  await page.goto('/stats.html');
+  await putRuns(page, [makeRun({
+    timeline: [[0, '+', '1', 'c', 0], [400, '+', '4', 'c', 1], [900, 'p', 'pause'], [1900, '+', '1', 'cs', 2],
+      [9000, 'r'], [9000, '+', '5', 'c', 3], [9600, '+', '9', 'c', 4]],
+  })]);
+  await page.reload();
+  await openPositions(page);
+  expect((await positionsOption(page)).pauses).toEqual([null, 400, null, null, 600]);
+});
+
 test('Errors by digit and Time taken by digit: two headings, two charts, one zoom range', async ({ page }) => {
   await page.goto('/stats.html');
   await seed(page, { count: 40 });

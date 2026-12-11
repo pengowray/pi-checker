@@ -39,7 +39,7 @@ window.PiRecorder = (() => {
   let slept = 0;      // ms the device slept during the run, added to times
   let lastPerf = 0, lastWall = 0; // the clocks at the previous event
   let releaseLock = null; // ends the run's Web Lock, when it has one
-  let unsaved = 0;    // timeline events since the last write
+  let unsaved = 0;    // timeline events since the last write, "p" and "r" left out
   let saveTimer = null;
   let added = false;  // whether any entry was ever added (runs without are not kept)
   let stored = false; // whether this run has been written to the store
@@ -323,6 +323,14 @@ window.PiRecorder = (() => {
   // 'pause' or 'away', marks where such a time starts, and an "r" event where
   // the run can go on. History leaves the digit typed after a "p" out of Time
   // taken by digit. A run that has ended gets neither.
+  // They are written with the next change to the run, and cause no write
+  // themselves (they are not counted in `unsaved`), for two reasons:
+  //   - the game clock runs on while the page is hidden, so writing the run
+  //     when the user comes back and leaves again without typing would add
+  //     the time away to its activeMs;
+  //   - a write started while the page is being left for History can make
+  //     Chromium drop the page from its back/forward cache, so Back would
+  //     load a new game page instead of returning to the run.
   function noteIdle() {
     const paused = state.mode === 'practice' && state.practicePaused;
     const now = !lastEnd && (paused || document.visibilityState === 'hidden');
@@ -330,6 +338,7 @@ window.PiRecorder = (() => {
     idle = now;
     if (lastEnd) return;
     push(now ? ['p', paused ? 'pause' : 'away'] : ['r']);
+    unsaved -= 1;
   }
 
   // The run goes on in mode `to`: the summary so far is the starting mode's

@@ -286,7 +286,7 @@ test('a run that was left ends at its last change, not when the page was hidden'
     return run.id;
   });
   await page.goto('/replay.html?id=' + id);
-  expect(await page.evaluate(() => PiReplay.total)).toBe(9500);
+  await expect.poll(() => page.evaluate(() => PiReplay.total)).toBe(9500);
   await page.evaluate(() => PiReplay.seek(PiReplay.total));
   await expect(page.locator('#user-digits .digit')).toHaveText(['1', '4']);
 });

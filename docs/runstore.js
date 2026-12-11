@@ -178,6 +178,16 @@ window.RunStore = (() => {
     }));
   }
 
+  // Completes the transaction without waiting for its requests' callbacks to
+  // run, for use once no more requests will be made. Then a write started
+  // while the page is being left is completed, and isn't left open in a page
+  // kept for Back (in the back/forward cache), which Chromium would drop as
+  // soon as the next page uses the same stores. Browsers without commit()
+  // complete it after the callbacks.
+  function commit(t) {
+    if (t.commit) t.commit();
+  }
+
   function read(store, request) {
     return transact([store], 'readonly', (t) => {
       const req = request(t.objectStore(store));
@@ -195,11 +205,13 @@ window.RunStore = (() => {
         const runs = t.objectStore(RUNS);
         if (run.timeline !== undefined) {
           runs.put(run);
+          commit(t);
           return;
         }
         runs.get(run.id).onsuccess = (e) => {
           const old = e.target.result;
           runs.put(old && old.timeline ? { ...run, timeline: old.timeline } : run);
+          commit(t);
         };
       });
     },
@@ -210,9 +222,17 @@ window.RunStore = (() => {
     },
 
     delete(id) {
+      return this.deleteAll([id]);
+    },
+
+    // Deletes the runs with these ids, in one transaction.
+    deleteAll(ids) {
       return transact([RUNS, SUMMARIES], 'readwrite', (t) => {
-        t.objectStore(RUNS).delete(id);
-        t.objectStore(SUMMARIES).delete(id);
+        for (const id of ids) {
+          t.objectStore(RUNS).delete(id);
+          t.objectStore(SUMMARIES).delete(id);
+        }
+        commit(t);
       });
     },
 

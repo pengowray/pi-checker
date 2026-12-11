@@ -42,7 +42,8 @@ function stubServer() {
     users: new Map(),
     tokens: new Map(),  // session token -> user id
     requests: [],       // {method, path, after, token, uid, body, at, answered (status)}
-    hooks: [],          // async (request) => an answer {status, body, headers} to send instead, or nothing
+    hooks: [],          // async (request) => an answer {status, body, headers} to send instead,
+                        // {drop: true} to send none and drop the connection, or nothing
     issued: 0,
   };
   s.user = (email) => {
@@ -100,6 +101,7 @@ async function routeServer(page, s) {
     }).catch(() => {}));
     for (const hook of s.hooks) {
       const out = await hook(r);
+      if (out && out.drop) return route.abort('connectionreset').catch(() => {});
       if (out) return answer(out.status, out.body, out.headers);
     }
     if (r.method === 'POST' && path === '/v1/auth/dev') return answer(200, s.signIn(JSON.parse(r.body).email));
@@ -812,6 +814,139 @@ test('deleting the account also deletes the runs still stored under an account m
   expect(got.runs.map(r => r.id)).toEqual(['c-1']);
   expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('pi-sync-')).sort()))
     .toEqual(['pi-sync-cursor:user-c']);
+});
+
+// Delete account when the server's answer doesn't arrive. The server
+// deletes the account (or not, with deletes: false) and then the connection
+// drops.
+function loseDeleteAnswer(s, { deletes = true } = {}) {
+  s.hooks.push((r) => {
+    if (r.method !== 'DELETE' || r.path !== '/v1/me') return undefined;
+    if (deletes) {
+      s.users.delete(r.uid);
+      for (const [t, id] of s.tokens) if (id === r.uid) s.tokens.delete(t);
+    }
+    return { drop: true };
+  });
+}
+
+async function pressDelete(page) {
+  page.once('dialog', d => d.accept());
+  await page.locator('#account-section button', { hasText: 'Delete account' }).click();
+}
+
+// What Delete account leaves on the device.
+async function leftover(page) {
+  const got = await local(page, 'user-a');
+  return {
+    runs: got.runs.map(r => r.id), user: got.user,
+    storage: await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)
+      .filter(([k]) => k.startsWith('pi-sync-') || ['pi-signed-out', 'pi-deletion', 'pi-dev-session'].includes(k)))),
+  };
+}
+const DELETED = { runs: ['c-1'], user: null, storage: { 'pi-signed-out': '1' } };
+
+async function openToDelete(page, baseURL, s, opts = {}) {
+  s.merge('h@example.com', 'a@example.com');
+  await routeServer(page, s);
+  await open(page, baseURL, {
+    runs: [localRun('h-1', 'user-h', { closed: false, end: null }), localRun('a-1', 'user-a'), localRun('c-1', 'user-c')],
+    session: s.signIn('a@example.com'), ...opts,
+  });
+  await settled(page);
+}
+
+test('Delete account: the server deletes the account but its answer is lost', async ({ page, baseURL }) => {
+  const s = stubServer();
+  loseDeleteAnswer(s);
+  await openToDelete(page, baseURL, s);
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  expect(await leftover(page)).toEqual(DELETED);
+});
+
+test('Delete account: the browser sends the request twice and gets 401', async ({ page, baseURL }) => {
+  const s = stubServer();
+  s.hooks.push((r) => {
+    if (r.method !== 'DELETE' || r.path !== '/v1/me') return;
+    s.users.delete(r.uid);
+    for (const [t, id] of s.tokens) if (id === r.uid) s.tokens.delete(t);
+  });
+  await openToDelete(page, baseURL, s);
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  expect(s.requests.find(r => r.method === 'DELETE').answered).toBe(401);
+  expect(await leftover(page)).toEqual(DELETED);
+});
+
+for (const [name, again] of [
+  ['the next page load', page => page.reload()],
+  ['a sync', page => page.evaluate(() => PiSync.syncNow())],
+  ['pressing Delete account again', pressDelete],
+]) {
+  test(`Delete account: the answer is lost and the connection is gone; ${name} finishes it`, async ({ page, baseURL }) => {
+    const s = stubServer();
+    loseDeleteAnswer(s);
+    await openToDelete(page, baseURL, s);
+    let offline = false;
+    s.hooks.unshift((r) => { if (r.method === 'DELETE') offline = true; else if (offline) return { drop: true }; });
+    await pressDelete(page);
+    await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+    expect((await leftover(page)).runs).toEqual(['a-1', 'c-1', 'h-1']);
+
+    s.hooks.shift();
+    await again(page);
+    await expect.poll(() => leftover(page)).toEqual(DELETED);
+    if (again === pressDelete) await expect(page.locator('#account-section .account-message')).toHaveText('Account deleted.');
+  });
+}
+
+test('Delete account: the request never reaches the server, so the account and its runs stay', async ({ page, baseURL }) => {
+  const s = stubServer();
+  loseDeleteAnswer(s, { deletes: false });
+  await openToDelete(page, baseURL, s);
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+  let got = await leftover(page);
+  expect(got).toMatchObject({ runs: ['a-1', 'c-1', 'h-1'], user: 'user-a' });
+  expect(got.storage['pi-deletion']).toBeUndefined();
+
+  // The session ends later for another reason: the runs stay.
+  s.tokens.clear();
+  await page.reload();
+  await settled(page);
+  got = await leftover(page);
+  expect(got).toMatchObject({ runs: ['a-1', 'c-1', 'h-1'], user: null });
+  expect(got.storage['pi-signed-out']).toBeUndefined();
+});
+
+test('Delete account with no connection, then Sign out: the runs stay', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await openToDelete(page, baseURL, s);
+  let offline = false;
+  s.hooks.unshift((r) => { if (r.method === 'DELETE') offline = true; return offline ? { drop: true } : undefined; });
+  await pressDelete(page);
+  await expect(page.locator('#account-section .account-message')).toHaveText("Couldn't delete the account: No connection to the server");
+  await page.locator('#account-section button', { hasText: 'Sign out' }).click();
+  await expect(page.locator('#account-section .account-message')).toContainText('Signed out.');
+  await page.reload();
+  await settled(page);
+  const got = await leftover(page);
+  expect(got.runs).toEqual(['a-1', 'c-1', 'h-1']);
+  expect(got.storage['pi-deletion']).toBeUndefined();
+});
+
+test('Delete account: a page closed before the runs were deleted; the next page deletes them', async ({ page, baseURL }) => {
+  const s = stubServer();
+  await routeServer(page, s);
+  await open(page, baseURL, {
+    runs: [localRun('h-1', 'user-h'), localRun('a-1', 'user-a'), localRun('c-1', 'user-c')],
+    storage: {
+      'pi-deletion': JSON.stringify({ ids: ['user-a', 'user-h'], deleted: true }), 'pi-signed-out': '1',
+      'pi-sync-cursor:user-a': '1', 'pi-sync-epoch:user-h': 'epoch-1',
+    },
+  });
+  await expect.poll(() => leftover(page)).toEqual(DELETED);
 });
 
 test('an account at its run limit after a merge: only the runs the server does not have count as not backed up', async ({ page, baseURL }) => {
