@@ -339,6 +339,12 @@ const digitsAt = (page, t) => page.evaluate(async (t) => {
   return [...document.querySelectorAll('#user-digits .digit')].map(d => d.textContent);
 }, t);
 
+const paste = (page, digits) => page.evaluate((digits) => {
+  const data = new DataTransfer();
+  data.setData('text', digits);
+  document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+}, digits);
+
 const recorded = {
   'Practice paused, then continued': async (page) => {
     await setMode(page, 'practice');
@@ -376,6 +382,14 @@ const recorded = {
     await page.waitForTimeout(1200);
     await page.locator('#stop-btn').click();
     await page.waitForTimeout(1200);
+  },
+  'digits pasted and one typed in Practice in progress, paused': async (page) => {
+    await setMode(page, 'practice');
+    await paste(page, '14159');
+    await page.waitForTimeout(300);
+    await typeDigits(page, '2');
+    await page.waitForTimeout(1200);
+    await page.locator('#stop-btn').click();
   },
   'Sprint stopped with its digit erased, then continued in Practice': async (page) => {
     await setMode(page, 'sprint');
@@ -422,11 +436,7 @@ test('as long as History says: digits pasted, then one typed 1.5 s later', async
   await page.goto('/');
   await page.evaluate(() => PiRecorder.ready);
   await setMode(page, 'practice');
-  await page.evaluate(() => {
-    const data = new DataTransfer();
-    data.setData('text', '14159');
-    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
-  });
+  await paste(page, '14159');
   await page.waitForTimeout(1500);
   await typeDigits(page, '2');
   await page.waitForTimeout(800);
@@ -440,16 +450,25 @@ test('only pasted digits: the replay is 0:00 long and shows them', async ({ page
   await page.goto('/');
   await page.evaluate(() => PiRecorder.ready);
   await setMode(page, 'practice');
-  await page.evaluate(() => {
-    const data = new DataTransfer();
-    data.setData('text', '14159');
-    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
-  });
+  await paste(page, '14159');
   await page.waitForTimeout(1200);
   await page.locator('#reset-btn').click();
   await sameTime(page);
   await expect(page.locator('#time-total')).toHaveText('0:00');
   await expect(page.locator('#user-digits .digit')).toHaveCount(5);
+});
+
+// The timeline and the clock are read a few ms apart, so the last "p" can be at
+// activeMs, or just after it.
+test('a Practice run paused and then left is as long as its clock says', async ({ page }) => {
+  await page.goto('/replay.html');
+  for (const activeMs of [5000, 4998, 5002]) {
+    const total = await page.evaluate(activeMs => RunInfo.clockTimeline({
+      engine: 4, mode: 'practice', end: 'left', summary: { activeMs },
+      timeline: [[0, '+', '1', 'c', 0], [500, '+', '4', 'c', 1], [5000, 'p', 'pause']],
+    }).at(-1)[0], activeMs);
+    expect(total).toBe(activeMs);
+  }
 });
 
 test('a run that was left ends when its clock was last read; the time after its last digit is shortened too', async ({ page }) => {

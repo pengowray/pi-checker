@@ -129,7 +129,7 @@ window.RunInfo = (() => {
   //     check can still change a digit ("=") in that time.
   function clockTimeline(run) {
     const events = (Array.isArray(run.timeline) ? run.timeline : [])
-      .filter(ev => Array.isArray(ev) && Number.isFinite(ev[0]));
+      .filter(ev => Array.isArray(ev) && Number.isFinite(Number(ev[0])));
     const activeMs = run.summary && run.summary.activeMs;
     const stops = (run.engine || 1) >= 4;
     let mode = run.mode, started = false, idle = false, ended = false;
@@ -137,7 +137,7 @@ window.RunInfo = (() => {
     // For each event: the time since the event before it, whether the clock
     // counted it, and whether the clock had started.
     const steps = events.map((ev) => {
-      const [t, kind] = ev;
+      const t = Number(ev[0]), kind = ev[1];
       const step = {
         ev, ms: Math.max(0, t - before), started,
         counted: started && !ended && !(stops && idle && mode === 'practice'),
@@ -173,10 +173,11 @@ window.RunInfo = (() => {
 
     // The end. A run that was left, or is still in progress, has no "e" there.
     if (out.length && Number.isFinite(activeMs)) {
-      if (out[out.length - 1][1] === 'e') {
-        const prev = out.length > 1 ? out[out.length - 2][0] : 0;
-        if (activeMs >= prev) out[out.length - 1][0] = activeMs;
-      } else if (activeMs > at) out.push([activeMs, 'e', run.end || null]);
+      const last = out[out.length - 1];
+      const prev = out.length > 1 ? out[out.length - 2][0] : 0;
+      if (last[1] !== 'e') {
+        if (activeMs > last[0]) out.push([activeMs, 'e', run.end || null]);
+      } else if (activeMs >= prev) last[0] = activeMs;
     }
     return out;
   }
