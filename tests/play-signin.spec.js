@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 
-// The Play Games sign-in at load (sync.js signInWithPlayGames) and the
-// Account section's part in it (account.js), inside the Android app. A fake
+// The Play Games sign-in at load (account.js signInWithPlayGames) and the
+// Account section's part in it (account-section.js), inside the Android app. A fake
 // `PiApp` answers as PageBridge.kt does, and keeps the session in this
 // origin's localStorage so it lasts across reloads, as the app's does. The
 // server is a stub routed on this origin under /api, which the fake
@@ -184,7 +184,7 @@ async function open(page, baseURL, { runs = [], session = null, storage = {}, ur
   await page.evaluate(() => PiAccount.ready);
 }
 
-// The console lines sync.js writes about the Play Games sign-in, and any
+// The console lines account.js writes about the Play Games sign-in, and any
 // error the page throws.
 function watch(page) {
   const seen = { lines: [], errors: [] };

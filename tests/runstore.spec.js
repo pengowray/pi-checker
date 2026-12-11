@@ -196,7 +196,7 @@ test('History reads its runs again only when a sync added or removed runs', asyn
   await expect(page.locator('#empty')).toBeVisible();
   expect(await page.evaluate(() => window.summaryReads)).toBe(1);
 
-  // A sync that changed nothing on this device (account.js reloads after
+  // A sync that changed nothing on this device (account-section.js reloads after
   // every sync).
   await page.evaluate(() => PiStats.reload());
   expect(await page.evaluate(() => window.summaryReads)).toBe(1);
@@ -220,7 +220,7 @@ test('sync reads summaries, reads a full run only to send it, and counts the run
   await page.evaluate(async (runs) => { for (const r of runs) await RunStore.put(r); },
     [shortRun('unsent-1', now - 7200000), shortRun('unsent-2', now - 3600000)].map(r => ({ ...r, owner: 'user-1' })));
 
-  // A dev setup (see sync.js) with the server stubbed on this origin.
+  // A dev setup (see account.js) with the server stubbed on this origin.
   const sent = [];
   await page.route('**/api/v1/**', async (route) => {
     const req = route.request();

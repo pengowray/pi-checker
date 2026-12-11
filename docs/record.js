@@ -61,7 +61,7 @@ window.PiRecorder = (() => {
   // server or deleted it.
   let timesLeft = 0;
   // Resolves when the page has been shown again after it was last left, and
-  // sync.js knows who is signed in now.
+  // account.js knows who is signed in now.
   let accountRead = Promise.resolve();
   let accountIsRead = null; // resolves accountRead; null when it is resolved
   // The page has begun to load itself again (reloadPage). It stays true when
@@ -714,14 +714,14 @@ window.PiRecorder = (() => {
   }
 
   // Someone signed in during a run made signed out: it joins their account,
-  // as the stored runs do (claimDeviceRuns in sync.js).
+  // as the stored runs do (claimDeviceRuns in account.js).
   if (window.PiAccount) {
     PiAccount.onChange(() => {
       for (const r of live.keys()) if (!r.owner) r.owner = owner();
     });
   }
 
-  // These accounts were deleted, and sync.js is about to delete their stored
+  // These accounts were deleted, and account.js is about to delete their stored
   // runs. A run in progress goes on as a run of no account. It is written as
   // one first, so that its stored copy stays.
   function forgetOwners(ids) {

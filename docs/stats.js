@@ -187,7 +187,7 @@
     return { ...rest, mode: r.modes[1], modes: r.modes.slice(1) };
   }
 
-  // The page calls this once at load, and account.js calls it when a sync
+  // The page calls this once at load, and account-section.js calls it when a sync
   // starts or ends and after every account action. The runs are read again
   // only when the signed-in user changed, or a sync added runs to this device,
   // removed runs from it or gave the user runs that were on it, since the last
